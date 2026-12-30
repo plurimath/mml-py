@@ -30,10 +30,15 @@ name: Wheels
 #                             the wheel is built/tagged/smoke-tested under qemu
 #                             in manylinux_2_31_armv7l (auditwheel still proves
 #                             the bundled library needs no glibc symbol > 2.17)
-#   musl x86_64 / i686 / aarch64  native pypa musllinux_1_2 containers
-#                             (rustup for x86_64/aarch64; Alpine's rust for i686)
-#   musl armv7l               pypa musllinux_1_2_armv7l under qemu with Alpine's
-#                             rust
+#   musl x86_64 / aarch64      native pypa musllinux_1_2 containers (rustup
+#                             musl host, dynamic CRT flag)
+#   musl i686 / armv7l         cross-built in the rust-cross
+#                             musllinux_1_2-cross images (64-bit rustc to the
+#                             32-bit musl targets; the pypa musllinux images'
+#                             own 32-bit rustc runs out of address space on the
+#                             generated mml-rs crate); the wheel is
+#                             built/tagged/smoke-tested in the target pypa
+#                             musllinux_1_2 image (armv7l under qemu)
 #
 # The wheel is pure Python apart from the vendored native libraries, so it
 # stays `py3-none-<platform>`; wheel_tags.py verifies the in-wheel provenance
@@ -131,7 +136,6 @@ jobs:
         run: |
           docker run --rm --platform "${{ matrix.docker_platform }}" \
             -e MML_CONTAINER_PYTHON="${{ matrix.python }}" \
-            -e MML_CARGO_BUILD_JOBS="${{ matrix.qemu && 4 || 1 }}" \
             -v "$GITHUB_WORKSPACE":/io -w /io \
             "${{ matrix.image }}" \
             bash scripts/in-container.sh container-build --platform-tag "${{ matrix.platform_tag }}"

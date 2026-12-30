@@ -11,12 +11,21 @@ tags the wheel `py3-none-<host platform>`. Release wheels must carry one of the
   macOS        macosx_11_0_universal2
   Windows      win_amd64 / win32 / win_arm64
 
-For a Linux release wheel, `auditwheel show` measures the highest glibc/musl
-policy the bundled library needs. The measured policy must be the same
-family/architecture as, and no newer than, the pinned policy (manylinux_2_17 or
-musllinux_1_2); the wheel is then retagged with exactly the pinned platform tag
-(never linux_*). The native bytes and the checksums recorded for them do not
-change. The provenance inside the wheel is verified against the pins first.
+For a Linux release wheel, `auditwheel show` measures the highest glibc policy
+the bundled library needs. The measured policy must be the same
+family/architecture as, and no newer than, the pinned policy (manylinux_2_17);
+the wheel is then retagged with exactly the pinned platform tag (never
+linux_*). The native bytes and the checksums recorded for them do not change.
+The provenance inside the wheel is verified against the pins first.
+
+musllinux wheels are checked with `auditwheel repair --plat musllinux_1_2_<arch>
+--only-plat --patcher none`, excluding the runtime libraries a musl Rust cdylib
+links (the libgcc_s unwinder and, for some linkers, `libc.so`): auditwheel's
+musllinux policy whitelists only musl's libc soname and libz, and the fleet's
+musl wheels rely on the target system's runtime libraries. The patcher is
+`none`, so any other external dependency fails the build instead of being
+silently grafted, and the wheel bytes stay identical to the verified
+provenance.
 
 Without --platform-tag (the host CI build) a Linux wheel is retagged with the
 measured policy, exactly as before; non-Linux wheels keep the host tag and must
@@ -31,6 +40,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -52,6 +62,9 @@ TWINE_CHECK_DEPS = ["requests", "rich", "readme-renderer", "packaging"]
 POLICY = re.compile(r"(?P<family>manylinux|musllinux)_(?P<major>\d+)_(?P<minor>\d+)_(?P<arch>\w+)")
 POLICY_PREFIX = re.compile(r"(?P<family>manylinux|musllinux)_(?P<major>\d+)_(?P<minor>\d+)")
 HOST_FAMILY = {"linux": "linux", "macosx": "darwin", "win": "win32"}
+# musl Rust cdylibs link the libgcc_s unwinder, and linkers that do not record
+# musl's soname name its libc `libc.so`; the target system provides both.
+MUSLLINUX_EXCLUSIONS = ("libgcc_s.so.1", "libc.so")
 
 
 def tools_python():
@@ -157,15 +170,49 @@ def retag(python, wheel, target):
     result = after[0] if after else wheel
     if not result.is_file():
         raise SystemExit(f"{wheel.name}: retag removed the wheel")
+    verify_platform(result, target)
+    return result
+
+
+def verify_platform(wheel, target):
+    """The wheel's WHEEL tags and file name carry exactly `target`'s platform tags."""
     components = build_native.platform_tag_components(target)
     if any(component.startswith("linux_") for component in components):
-        raise SystemExit(f"{result.name}: raw linux_* platform tag {target!r} is not publishable")
-    got = wheel_platforms(result)
+        raise SystemExit(f"{wheel.name}: raw linux_* platform tag {target!r} is not publishable")
+    got = wheel_platforms(wheel)
     if got != components:
-        raise SystemExit(f"{result.name}: WHEEL platform tags {sorted(got)} differ from {sorted(components)}")
-    if {component for component in platform_tag(result).split(".")} != components:
-        raise SystemExit(f"{result.name}: file name platform {platform_tag(result)!r} differs from {target!r}")
-    return result
+        raise SystemExit(f"{wheel.name}: WHEEL platform tags {sorted(got)} differ from {sorted(components)}")
+    if {component for component in platform_tag(wheel).split(".")} != components:
+        raise SystemExit(f"{wheel.name}: file name platform {platform_tag(wheel)!r} differs from {target!r}")
+
+
+def musllinux_wheel(python, wheel, platform_tag, policy):
+    """Check and tag a musllinux wheel with auditwheel repair and its `none` patcher.
+
+    auditwheel verifies the wheel is musl-linked for the pinned architecture and
+    updates the tags to `musllinux_1_2_<arch>`; the excluded runtime libraries
+    (libgcc_s, libc.so) are the target system's, and `--patcher none` refuses to
+    alter the wheel bytes if anything else would have to be grafted.
+    """
+    target = f"{policy}_{build_native.platform_arch(platform_tag)}"
+    wheelhouse = Path(tempfile.mkdtemp(prefix="auditwheel-repair-"))
+    command = [python, "-m", "auditwheel", "repair", "--plat", target,
+               "--only-plat", "--patcher", "none", "-w", wheelhouse]
+    for soname in MUSLLINUX_EXCLUSIONS:
+        command += ["--exclude", soname]
+    command.append(wheel)
+    output(command)
+    produced = sorted(wheelhouse.glob("*.whl"))
+    if len(produced) != 1:
+        raise SystemExit(f"{wheel.name}: auditwheel repair produced {[path.name for path in produced]}")
+    result = wheel.parent / produced[0].name
+    shutil.move(str(produced[0]), str(result))
+    if result != wheel and wheel.exists():
+        wheel.unlink()
+    verify_platform(result, platform_tag)
+    verify_wheel_provenance(result, platform_tag)
+    print(f"{wheel.name}: auditwheel platform {target}; tagged {platform_tag}")
+    return result, target
 
 
 def pinned_wheel(python, wheel, platform_tag):
@@ -176,6 +223,8 @@ def pinned_wheel(python, wheel, platform_tag):
     record = build_native.platform_record(build_native.load_pins(ROOT), platform_tag)
     policy = record.get("policy")
     measured = None
+    if policy == "musllinux_1_2":
+        return musllinux_wheel(python, wheel, platform_tag, policy)
     if policy is not None:
         arch = build_native.platform_arch(platform_tag)
         measured = measure_policy(python, wheel)

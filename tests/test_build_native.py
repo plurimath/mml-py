@@ -134,9 +134,9 @@ class PlatformPinTests(unittest.TestCase):
             "manylinux_2_17_ppc64le.manylinux2014_ppc64le": ("ghcr.io/rust-cross/manylinux2014-cross:ppc64le", "linux/amd64"),
             "manylinux_2_17_s390x.manylinux2014_s390x": ("ghcr.io/rust-cross/manylinux2014-cross:s390x", "linux/amd64"),
             "musllinux_1_2_x86_64": ("quay.io/pypa/musllinux_1_2_x86_64:2026.12.19-1", "linux/amd64"),
-            "musllinux_1_2_i686": ("quay.io/pypa/musllinux_1_2_i686:2026.12.19-1", "linux/386"),
+            "musllinux_1_2_i686": ("ghcr.io/rust-cross/musllinux_1_2-cross:i686", "linux/amd64"),
             "musllinux_1_2_aarch64": ("quay.io/pypa/musllinux_1_2_aarch64:2026.12.19-1", "linux/arm64"),
-            "musllinux_1_2_armv7l": ("quay.io/pypa/musllinux_1_2_armv7l:2026.12.19-1", "linux/arm/v7"),
+            "musllinux_1_2_armv7l": ("ghcr.io/rust-cross/musllinux_1_2-cross:armv7l", "linux/amd64"),
         }
         for platform_tag, (image, docker_platform) in images.items():
             record = platform_record(pins, platform_tag)
@@ -148,20 +148,18 @@ class PlatformPinTests(unittest.TestCase):
                 self.assertFalse(record["build"].get("qemu", False), platform_tag)
             else:
                 self.assertTrue(record["build"].get("python"), platform_tag)
-            if platform_tag == "musllinux_1_2_armv7l":
-                self.assertTrue(record["build"]["qemu"])
-            else:
-                self.assertFalse(record["build"].get("qemu", False), platform_tag)
-        for platform_tag in ("musllinux_1_2_i686", "musllinux_1_2_armv7l"):
-            build = platform_record(pins, platform_tag)["build"]
-            self.assertEqual(build["rust"], "alpine")
-            self.assertTrue(build["host_build"])
-            self.assertNotIn("rustflags", build)
+            self.assertFalse(record["build"].get("qemu", False), platform_tag)
         for platform_tag in ("musllinux_1_2_x86_64", "musllinux_1_2_aarch64"):
             build = platform_record(pins, platform_tag)["build"]
             self.assertEqual(build["rust"], "rustup")
             self.assertTrue(build["host_build"])
             self.assertEqual(build["rustflags"], ["-C target-feature=-crt-static"])
+        for platform_tag in ("musllinux_1_2_i686", "musllinux_1_2_armv7l"):
+            build = platform_record(pins, platform_tag)["build"]
+            self.assertEqual(build["rust"], "rustup")
+            self.assertFalse(build.get("host_build", False))
+            self.assertEqual(build["rustflags"], ["-C target-feature=-crt-static"])
+            self.assertIn("rust-cross/musllinux_1_2-cross", build["image"])
         for platform_tag, target in EXPECTED_TARGETS.items():
             if platform_tag.startswith("manylinux"):
                 build = platform_record(pins, platform_tag)["build"]
@@ -213,8 +211,9 @@ class PlatformPinTests(unittest.TestCase):
             "manylinux host build": lambda p: p["platforms"]["manylinux_2_17_x86_64.manylinux2014_x86_64"]["build"].update(
                 {"host_build": True}),
             "musl rustup without dynamic crt": lambda p: p["platforms"]["musllinux_1_2_x86_64"]["build"].pop("rustflags"),
-            "alpine with rustflags": lambda p: p["platforms"]["musllinux_1_2_i686"]["build"].update(
-                {"rustflags": ["-C target-feature=-crt-static"]}),
+            "musl cross without dynamic crt": lambda p: p["platforms"]["musllinux_1_2_i686"]["build"].pop("rustflags"),
+            "alpine rust is not used": lambda p: p["platforms"]["musllinux_1_2_i686"]["build"].update(
+                {"rust": "alpine"}),
             "cross image with python": lambda p: p["platforms"]["manylinux_2_17_ppc64le.manylinux2014_ppc64le"]["build"].update(
                 {"python": "cp312-cp312"}),
             "windows with container": lambda p: p["platforms"]["win_amd64"]["build"].update(
@@ -301,7 +300,19 @@ class PlatformMatrixTests(unittest.TestCase):
         self.assertEqual(ppc["python"], "")
         self.assertTrue(installed_by_tag["manylinux_2_17_ppc64le.manylinux2014_ppc64le"]["qemu"])
         self.assertEqual(installed_by_tag["manylinux_2_17_ppc64le.manylinux2014_ppc64le"]["docker_platform"], "linux/ppc64le")
-        self.assertTrue(build_by_tag["musllinux_1_2_armv7l"]["qemu"])
+        musl_i686 = build_by_tag["musllinux_1_2_i686"]
+        self.assertEqual(musl_i686["image"], "ghcr.io/rust-cross/musllinux_1_2-cross:i686")
+        self.assertEqual(musl_i686["python"], "")
+        self.assertFalse(musl_i686["qemu"])
+        musl_armv7 = build_by_tag["musllinux_1_2_armv7l"]
+        self.assertEqual(musl_armv7["image"], "ghcr.io/rust-cross/musllinux_1_2-cross:armv7l")
+        self.assertFalse(musl_armv7["qemu"])
+        self.assertTrue(installed_by_tag["musllinux_1_2_armv7l"]["qemu"])
+        self.assertEqual(installed_by_tag["musllinux_1_2_armv7l"]["docker_platform"], "linux/arm/v7")
+        manylinux_armv7 = build_by_tag["manylinux_2_17_armv7l.manylinux2014_armv7l"]
+        self.assertEqual(manylinux_armv7["image"], "ghcr.io/rust-cross/manylinux2014-cross:armv7")
+        self.assertEqual(manylinux_armv7["python"], "")
+        self.assertTrue(installed_by_tag["manylinux_2_17_armv7l.manylinux2014_armv7l"]["qemu"])
         macos = build_by_tag["macosx_11_0_universal2"]
         self.assertEqual(macos["image"], "")
         self.assertEqual(macos["rust_targets"], "x86_64-apple-darwin aarch64-apple-darwin")

@@ -309,8 +309,8 @@ def validate_platform_pins(pins):
             if not all(platform_library(record, version).endswith(".so") for version in (3, 4)):
                 raise RuntimeError(f"{platform_tag}: Linux library must be a .so")
             rust = build.get("rust")
-            if rust not in ("rustup", "alpine"):
-                raise RuntimeError(f"{platform_tag}: Linux builds must pin their Rust setup")
+            if rust != "rustup":
+                raise RuntimeError(f"{platform_tag}: Linux builds use rustup")
             host_build = bool(build.get("host_build", False))
             rustflags = build.get("rustflags") or []
             if not isinstance(rustflags, list) or not all(isinstance(flag, str) for flag in rustflags):
@@ -320,20 +320,15 @@ def validate_platform_pins(pins):
                     raise RuntimeError(f"{platform_tag}: malformed manylinux2014 platform tag")
                 if "-linux-gnu" not in target:
                     raise RuntimeError(f"{platform_tag}: manylinux2014 needs a GNU Linux target")
-                if rust != "rustup" or host_build or rustflags:
+                if host_build or rustflags:
                     raise RuntimeError(f"{platform_tag}: manylinux2014 builds use rustup --target")
             else:
                 if components != frozenset({f"musllinux_1_2_{arch}"}):
                     raise RuntimeError(f"{platform_tag}: malformed musllinux_1_2 platform tag")
                 if "-linux-musl" not in target:
                     raise RuntimeError(f"{platform_tag}: musllinux_1_2 needs a musl target")
-                if not host_build:
-                    raise RuntimeError(f"{platform_tag}: musllinux builds the container's arch directly")
-                if rust == "alpine":
-                    if rustflags:
-                        raise RuntimeError(f"{platform_tag}: Alpine's rustc links musl dynamically already")
-                elif "-C target-feature=-crt-static" not in rustflags:
-                    raise RuntimeError(f"{platform_tag}: rustup musl builds need the dynamic CRT flag")
+                if "-C target-feature=-crt-static" not in rustflags:
+                    raise RuntimeError(f"{platform_tag}: musl builds need the dynamic CRT flag")
             if smoke.get("qemu") not in (None, True, False):
                 raise RuntimeError(f"{platform_tag}: smoke qemu must be a boolean")
     return records
@@ -387,7 +382,7 @@ def main():
     environment["CARGO_PROFILE_DEV_DEBUG"] = "0"
     environment["CARGO_PROFILE_DEV_CODEGEN_UNITS"] = "64"
     environment["CARGO_INCREMENTAL"] = "0"
-    environment["CARGO_BUILD_JOBS"] = os.environ.get("MML_CARGO_BUILD_JOBS", "1")
+    environment["CARGO_BUILD_JOBS"] = "1"
     if sys.platform == "win32":
         environment["CARGO_PROFILE_DEV_OPT_LEVEL"] = "1"
     pins = load_pins(package)

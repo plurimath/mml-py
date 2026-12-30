@@ -167,11 +167,11 @@
         "policy": "musllinux_1_2",
         "build": {
           "runner": "ubuntu-22.04",
-          "image": "quay.io/pypa/musllinux_1_2_i686:2026.12.19-1",
-          "platform": "linux/386",
-          "python": "cp312-cp312",
-          "rust": "alpine",
-          "host_build": true
+          "image": "ghcr.io/rust-cross/musllinux_1_2-cross:i686",
+          "platform": "linux/amd64",
+          "python": null,
+          "rust": "rustup",
+          "rustflags": ["-C target-feature=-crt-static"]
         },
         "smoke": {
           "runner": "ubuntu-22.04",
@@ -210,12 +210,11 @@
         "policy": "musllinux_1_2",
         "build": {
           "runner": "ubuntu-latest",
-          "image": "quay.io/pypa/musllinux_1_2_armv7l:2026.12.19-1",
-          "platform": "linux/arm/v7",
-          "python": "cp312-cp312",
-          "rust": "alpine",
-          "host_build": true,
-          "qemu": true
+          "image": "ghcr.io/rust-cross/musllinux_1_2-cross:armv7l",
+          "platform": "linux/amd64",
+          "python": null,
+          "rust": "rustup",
+          "rustflags": ["-C target-feature=-crt-static"]
         },
         "smoke": {
           "runner": "ubuntu-latest",

@@ -22,7 +22,6 @@ EVIDENCE = ROOT / ".ci-evidence"
 STAGING = ROOT / ".native"
 SOURCES = ROOT / ".native-src"
 LOCAL = json.loads(os.environ.get("CI_LOCAL_SOURCES", "{}"))
-ALPINE_EDGE = "http://dl-cdn.alpinelinux.org/alpine/edge/main"
 
 
 def _load_native_builder():
@@ -286,13 +285,6 @@ def provision_git():
 
 
 def provision_rust(record, toolchain):
-    build = record["build"]
-    if build.get("rust") == "alpine":
-        # rustup has no i686/armv7 musl host; Alpine's packaged rustc links
-        # musl dynamically (dynamic_linking=true) for the container's arch.
-        subprocess.run(["apk", "add", "-q", "rust", "cargo", "--repository", ALPINE_EDGE,
-                        "--allow-untrusted"], check=True)
-        return
     home = Path.home()
     os.environ.setdefault("HOME", str(home))
     if shutil.which("rustup") is None:
