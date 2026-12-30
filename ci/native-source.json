@@ -16,11 +16,275 @@
       "note": "TEMPORARY fork pin (lutaml/lutaml-rs#10 head): pin to lutaml merge commit once lutaml-rs#10 / lutaml-ts#3 land."
     },
     "lockfile": "native/Cargo.lock",
-    "cargo_lock_sha256": "24c044913775ef0ea9a79ec79a392d61ae051ed63055cf66c9bea2decd8f39bd"
+    "cargo_lock_sha256": "24c044913775ef0ea9a79ec79a392d61ae051ed63055cf66c9bea2decd8f39bd",
+    "platforms": {
+      "manylinux_2_17_x86_64.manylinux2014_x86_64": {
+        "dist": "manylinux-x86_64",
+        "targets": ["x86_64-unknown-linux-gnu"],
+        "library": "libmml_native_v{version}.so",
+        "policy": "manylinux_2_17",
+        "build": {
+          "runner": "ubuntu-22.04",
+          "image": "quay.io/pypa/manylinux2014_x86_64:2026.12.19-1",
+          "platform": "linux/amd64",
+          "python": "cp312-cp312",
+          "rust": "rustup"
+        },
+        "smoke": {
+          "runner": "ubuntu-22.04",
+          "image": "quay.io/pypa/manylinux2014_x86_64:2026.12.19-1",
+          "platform": "linux/amd64",
+          "python": "cp312-cp312",
+          "qemu": false
+        }
+      },
+      "manylinux_2_17_i686.manylinux2014_i686": {
+        "dist": "manylinux-i686",
+        "targets": ["i686-unknown-linux-gnu"],
+        "library": "libmml_native_v{version}.so",
+        "policy": "manylinux_2_17",
+        "build": {
+          "runner": "ubuntu-22.04",
+          "image": "quay.io/pypa/manylinux2014_i686:2026.12.19-1",
+          "platform": "linux/386",
+          "python": "cp312-cp312",
+          "rust": "rustup"
+        },
+        "smoke": {
+          "runner": "ubuntu-22.04",
+          "image": "quay.io/pypa/manylinux2014_i686:2026.12.19-1",
+          "platform": "linux/386",
+          "python": "cp312-cp312",
+          "qemu": false
+        }
+      },
+      "manylinux_2_17_aarch64.manylinux2014_aarch64": {
+        "dist": "manylinux-aarch64",
+        "targets": ["aarch64-unknown-linux-gnu"],
+        "library": "libmml_native_v{version}.so",
+        "policy": "manylinux_2_17",
+        "build": {
+          "runner": "ubuntu-24.04-arm",
+          "image": "quay.io/pypa/manylinux2014_aarch64:2026.12.19-1",
+          "platform": "linux/arm64",
+          "python": "cp312-cp312",
+          "rust": "rustup"
+        },
+        "smoke": {
+          "runner": "ubuntu-24.04-arm",
+          "image": "quay.io/pypa/manylinux2014_aarch64:2026.12.19-1",
+          "platform": "linux/arm64",
+          "python": "cp312-cp312",
+          "qemu": false
+        }
+      },
+      "manylinux_2_17_armv7l.manylinux2014_armv7l": {
+        "dist": "manylinux-armv7l",
+        "targets": ["armv7-unknown-linux-gnueabihf"],
+        "library": "libmml_native_v{version}.so",
+        "policy": "manylinux_2_17",
+        "build": {
+          "runner": "ubuntu-22.04",
+          "image": "ghcr.io/rust-cross/manylinux2014-cross:armv7",
+          "platform": "linux/amd64",
+          "python": null,
+          "rust": "rustup"
+        },
+        "smoke": {
+          "runner": "ubuntu-latest",
+          "image": "quay.io/pypa/manylinux_2_31_armv7l:2026.12.19-1",
+          "platform": "linux/arm/v7",
+          "python": "cp312-cp312",
+          "qemu": true
+        }
+      },
+      "manylinux_2_17_ppc64le.manylinux2014_ppc64le": {
+        "dist": "manylinux-ppc64le",
+        "targets": ["powerpc64le-unknown-linux-gnu"],
+        "library": "libmml_native_v{version}.so",
+        "policy": "manylinux_2_17",
+        "build": {
+          "runner": "ubuntu-latest",
+          "image": "ghcr.io/rust-cross/manylinux2014-cross:ppc64le",
+          "platform": "linux/amd64",
+          "python": null,
+          "rust": "rustup"
+        },
+        "smoke": {
+          "runner": "ubuntu-latest",
+          "image": "quay.io/pypa/manylinux2014_ppc64le:2026.12.19-1",
+          "platform": "linux/ppc64le",
+          "python": "cp312-cp312",
+          "qemu": true
+        }
+      },
+      "manylinux_2_17_s390x.manylinux2014_s390x": {
+        "dist": "manylinux-s390x",
+        "targets": ["s390x-unknown-linux-gnu"],
+        "library": "libmml_native_v{version}.so",
+        "policy": "manylinux_2_17",
+        "build": {
+          "runner": "ubuntu-latest",
+          "image": "ghcr.io/rust-cross/manylinux2014-cross:s390x",
+          "platform": "linux/amd64",
+          "python": null,
+          "rust": "rustup"
+        },
+        "smoke": {
+          "runner": "ubuntu-latest",
+          "image": "quay.io/pypa/manylinux2014_s390x:2026.12.19-1",
+          "platform": "linux/s390x",
+          "python": "cp312-cp312",
+          "qemu": true
+        }
+      },
+      "musllinux_1_2_x86_64": {
+        "dist": "musllinux-x86_64",
+        "targets": ["x86_64-unknown-linux-musl"],
+        "library": "libmml_native_v{version}.so",
+        "policy": "musllinux_1_2",
+        "build": {
+          "runner": "ubuntu-22.04",
+          "image": "quay.io/pypa/musllinux_1_2_x86_64:2026.12.19-1",
+          "platform": "linux/amd64",
+          "python": "cp312-cp312",
+          "rust": "rustup",
+          "host_build": true,
+          "rustflags": ["-C target-feature=-crt-static"]
+        },
+        "smoke": {
+          "runner": "ubuntu-22.04",
+          "image": "quay.io/pypa/musllinux_1_2_x86_64:2026.12.19-1",
+          "platform": "linux/amd64",
+          "python": "cp312-cp312",
+          "qemu": false
+        }
+      },
+      "musllinux_1_2_i686": {
+        "dist": "musllinux-i686",
+        "targets": ["i686-unknown-linux-musl"],
+        "library": "libmml_native_v{version}.so",
+        "policy": "musllinux_1_2",
+        "build": {
+          "runner": "ubuntu-22.04",
+          "image": "ghcr.io/rust-cross/musllinux_1_2-cross:i686",
+          "platform": "linux/amd64",
+          "python": null,
+          "rust": "rustup",
+          "rustflags": ["-C target-feature=-crt-static"]
+        },
+        "smoke": {
+          "runner": "ubuntu-22.04",
+          "image": "quay.io/pypa/musllinux_1_2_i686:2026.12.19-1",
+          "platform": "linux/386",
+          "python": "cp312-cp312",
+          "qemu": false
+        }
+      },
+      "musllinux_1_2_aarch64": {
+        "dist": "musllinux-aarch64",
+        "targets": ["aarch64-unknown-linux-musl"],
+        "library": "libmml_native_v{version}.so",
+        "policy": "musllinux_1_2",
+        "build": {
+          "runner": "ubuntu-24.04-arm",
+          "image": "quay.io/pypa/musllinux_1_2_aarch64:2026.12.19-1",
+          "platform": "linux/arm64",
+          "python": "cp312-cp312",
+          "rust": "rustup",
+          "host_build": true,
+          "rustflags": ["-C target-feature=-crt-static"]
+        },
+        "smoke": {
+          "runner": "ubuntu-24.04-arm",
+          "image": "quay.io/pypa/musllinux_1_2_aarch64:2026.12.19-1",
+          "platform": "linux/arm64",
+          "python": "cp312-cp312",
+          "qemu": false
+        }
+      },
+      "musllinux_1_2_armv7l": {
+        "dist": "musllinux-armv7l",
+        "targets": ["armv7-unknown-linux-musleabihf"],
+        "library": "libmml_native_v{version}.so",
+        "policy": "musllinux_1_2",
+        "build": {
+          "runner": "ubuntu-latest",
+          "image": "ghcr.io/rust-cross/musllinux_1_2-cross:armv7l",
+          "platform": "linux/amd64",
+          "python": null,
+          "rust": "rustup",
+          "rustflags": ["-C target-feature=-crt-static"]
+        },
+        "smoke": {
+          "runner": "ubuntu-latest",
+          "image": "quay.io/pypa/musllinux_1_2_armv7l:2026.12.19-1",
+          "platform": "linux/arm/v7",
+          "python": "cp312-cp312",
+          "qemu": true
+        }
+      },
+      "macosx_11_0_universal2": {
+        "dist": "macos-universal",
+        "targets": ["x86_64-apple-darwin", "aarch64-apple-darwin"],
+        "library": "libmml_native_v{version}.so",
+        "policy": null,
+        "build": {
+          "runner": "macos-15",
+          "rust": "rustup"
+        },
+        "smoke": {
+          "runner": "macos-15"
+        }
+      },
+      "win_amd64": {
+        "dist": "win-amd64",
+        "targets": ["x86_64-pc-windows-msvc"],
+        "library": "mml_native_v{version}.dll",
+        "policy": null,
+        "build": {
+          "runner": "windows-2022",
+          "rust": "rustup"
+        },
+        "smoke": {
+          "runner": "windows-2022",
+          "python_arch": "x64"
+        }
+      },
+      "win32": {
+        "dist": "win-x86",
+        "targets": ["i686-pc-windows-msvc"],
+        "library": "mml_native_v{version}.dll",
+        "policy": null,
+        "build": {
+          "runner": "windows-2022",
+          "rust": "rustup"
+        },
+        "smoke": {
+          "runner": "windows-2022",
+          "python_arch": "x86"
+        }
+      },
+      "win_arm64": {
+        "dist": "win-arm64",
+        "targets": ["aarch64-pc-windows-msvc"],
+        "library": "mml_native_v{version}.dll",
+        "policy": null,
+        "build": {
+          "runner": "windows-11-arm",
+          "rust": "rustup"
+        },
+        "smoke": {
+          "runner": "windows-11-arm",
+          "python_arch": "arm64"
+        }
+      }
+    }
   },
   "data": null,
   "tests": [
-    "tests/test_native.py"
+    "tests/test_native.py",
+    "tests/test_platform.py"
   ],
   "python_runtime": {
     "repository": "parsanol/parsanol-python",
