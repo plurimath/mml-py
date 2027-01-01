@@ -1,46 +1,76 @@
 # Native MathML for Python
 
-This local source candidate uses generated Rust MathML v3 and v4 models,
-presence-aware typed snapshots, and native XML codecs.
+MathML v3 and v4 models, presence-aware typed snapshots and native XML
+codecs for Python, bound to the [mml-rs](https://github.com/plurimath/mml-rs)
+engine through a PyO3 extension. Python 3.10+.
 
-    from mml import parse
-    with parse('<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>') as model:
-        attributes = model.snapshot()
-        xml = model.to_xml()
+```python
+from mml import parse
+with parse('<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>') as model:
+    attributes = model.snapshot()
+    xml = model.to_xml()
+```
 
-Select version=4 for MathML v4 and model="Mi" for a standalone identifier.
-NativeError.details retains the generated codec error fields.
-The model owns its native handle until close() or context exit.
+Select `version=4` for MathML v4 and `model="Mi"` for a standalone
+identifier. `NativeError.details` retains the generated codec error fields
+(and `.reason` names the refusal); `runtime_info(version)` returns the
+source-model manifest and JSON profile. The model owns its parsed tree until
+`close()` or context exit.
 
-The candidate wheel contains version-specific native libraries. Its provenance
-records the exact generated declarations and framework source.
-Build native libraries before creating a wheel. The sibling mml-rs/native
-crate and its version features contain the corresponding ABI source.
+## Distribution
 
-To build from the paired local source candidates, prepare the pinned framework
-source with the snapshot generator patch and run the following commands.
+The PyPI distribution is **`plurimath-mml`** (the bare name `mml` belongs to
+an unrelated project); the import module is `mml`. Platform wheels carry the
+compiled extension module `mml._native`; one wheel per platform serves every
+Python >= 3.10 through the abi3 stable API. No native discovery, environment
+override or `ctypes` loading is involved.
 
-    python build_native.py --framework-source /path/to/lutaml-rs
-    python -m pip wheel --no-build-isolation --no-deps .
+Source builds require Git and a Rust toolchain:
 
-The native build uses one target directory for both version-specific libraries.
+```sh
+python -m pip install maturin
+python -m maturin build --release --out dist
+python -m pip install dist/plurimath_mml-*.whl
+```
 
-The snapshot profile is mml-typed-model-snapshot-v1. It retains native present
-empty values and nulls, omits absent fields, and includes __lml_content ordering
-tokens. Numeric scalar fields use portable-exact-json-v1 strings. Ruby getter
-defaults and ordinary JSON behavior have independent source-oracle receipts.
+or `python -m maturin develop` to build and install into the active
+environment. `native/Cargo.toml` pins the mml-rs engine revision the wheel
+ships, with the `python-extension` feature; `native/Cargo.lock` records the
+exact dependency set.
+
+The snapshot profile is `mml-typed-model-snapshot-v1`. It retains native
+present empty values and nulls, omits absent fields, and includes
+`__lml_content` ordering tokens. Numeric scalar fields use
+`portable-exact-json-v1` strings. Ruby getter defaults and ordinary JSON
+behavior have independent source-oracle receipts.
 
 ## Source compatibility observations
 
-Ruby stores the integer input 9007199254740993 as 9007199254740992 in the probed
-Mglyph field. The native candidate retains the exact input value.
+Ruby stores the integer input 9007199254740993 as 9007199254740992 in the
+probed Mglyph field. The native candidate retains the exact input value.
 An empty Ruby Mi getter returns a value collection containing an empty string.
 The native candidate records absent text content as absent.
 Ruby null/default getters and native field presence are recorded separately.
 These cases remain explicit compatibility differences in the qualification
 receipt.
 
-Public-source builds use the pinned native workspace lock and SDK Git revision.
-The wheel retains original model-source notices under `licenses`;
-`runtime-licenses/manifest.json` records actual resolved build-source notices,
-including explicit missing-upstream-text entries.
+## Provenance and notices
+
+`ci/native-source.json` pins the public mml-rs engine revision and the
+lutaml-rs revision it builds on; `build_native.py` verifies `native/Cargo.toml`
+and `native/Cargo.lock` against that pin, resolves the Cargo dependency set,
+and records the wheel's provenance in `src/mml/provenance.json` and the
+resolved build-source notices in `src/mml/runtime-licenses/manifest.json`.
+The model-source notices stay under `src/mml/licenses/`. `python
+build_native.py --check` refuses when the committed files differ from a fresh
+resolution. The wheel retains all of these under `mml/`.
+
+## Verification
+
+`ci.yml` builds the wheel on Linux, macOS and Windows, verifies the pins,
+provenance, notices and wheel contents, then installs the built wheel in
+fresh environments across the Python matrix and runs the installed tests; it
+also replays the pinned plurimath-testsuite mathml generation 3 against the
+installed wheel. `wheels.yml` builds the 14-platform release wheel matrix with
+maturin-action and smokes each installable platform. Publishing to PyPI is the
+separate, owner-gated `publish.yml` (trusted publishing).

@@ -1,62 +1,40 @@
-"""Build the sibling generated Rust codec crate for this Python package."""
+"""Verify the engine pins and record the native provenance and runtime notices.
+
+`mml._native` is the PyO3 extension compiled by maturin from the mml-rs engine
+pinned in native/Cargo.toml and native/Cargo.lock. This module checks that the
+manifest and the lock agree with the public pins in ci/native-source.json,
+captures the license notices of the resolved Cargo dependency set into
+src/mml/runtime-licenses/, and writes src/mml/provenance.json.
+
+The outputs are committed with the pin so a plain `maturin build` ships them;
+`--check` resolves the dependency set again and refuses when the committed
+files differ.
+"""
 
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
-import sysconfig
+import tempfile
 
-# The 14 wheel platforms: 6 manylinux2014 (manylinux_2_17), 4 musllinux_1_2,
-# macOS universal2 and 3 Windows targets. ci/native-source.json carries one
-# record per platform_tag with its Rust target triples, expected library file
-# name, policy and build/smoke containers; the workflow matrices are derived
-# from that file.
-SUPPORTED_PLATFORMS = (
-    "manylinux_2_17_x86_64.manylinux2014_x86_64",
-    "manylinux_2_17_i686.manylinux2014_i686",
-    "manylinux_2_17_aarch64.manylinux2014_aarch64",
-    "manylinux_2_17_armv7l.manylinux2014_armv7l",
-    "manylinux_2_17_ppc64le.manylinux2014_ppc64le",
-    "manylinux_2_17_s390x.manylinux2014_s390x",
-    "musllinux_1_2_x86_64",
-    "musllinux_1_2_i686",
-    "musllinux_1_2_aarch64",
-    "musllinux_1_2_armv7l",
-    "macosx_11_0_universal2",
-    "win_amd64",
-    "win32",
-    "win_arm64",
-)
-
-WINDOWS_TARGETS = {
-    "win_amd64": "x86_64-pc-windows-msvc",
-    "win32": "i686-pc-windows-msvc",
-    "win_arm64": "aarch64-pc-windows-msvc",
-}
-
-WINDOWS_PYTHON_ARCH = {"win_amd64": "x64", "win32": "x86", "win_arm64": "arm64"}
-
-TRIPLE_ARCH = {
-    "x86_64": "x86_64",
-    "i686": "i686",
-    "aarch64": "aarch64",
-    "armv7": "armv7l",
-    "powerpc64le": "ppc64le",
-    "s390x": "s390x",
-}
-
-MACOS_UNIVERSAL_TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+PACKAGE = Path(__file__).resolve().parent
+DISTRIBUTION = "plurimath-mml"
+EXTENSION = "mml._native"
+ENGINE = "mml-rs"
+FRAMEWORK = "lutaml-rs"
 
 
-def source_identity(source):
-    return {
-        "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip(),
-        "tree": subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=source, text=True).strip(),
-    }
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path):
+    return sha256_bytes(Path(path).read_bytes())
 
 
 def capture_runtime_notices(metadata, destination, source_roots=()):
@@ -75,13 +53,15 @@ def capture_runtime_notices(metadata, destination, source_roots=()):
                                   p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")))
         if (package.get("source") or "").startswith("git+"):
             root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
-                                                cwd=source, text=True).strip())
+                                                cwd=source, text=True, encoding="utf-8").strip())
             candidates.update(p for p in root.iterdir() if p.is_file() and
                               p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")))
         if package.get("license_file"):
             candidates.add(source / package["license_file"])
         copied = {}
-        identity = package.get("id", package["name"] + "@" + package["version"])
+        # The cargo id of a path dependency embeds its checkout location; the
+        # name, version and source identify the package identically everywhere.
+        identity = package["name"] + "@" + package["version"] + " " + (package.get("source") or "path")
         directory = package["name"] + "-" + package["version"] + "-" + hashlib.sha256(identity.encode()).hexdigest()[:12]
         for original in sorted(candidates):
             if not original.is_file():
@@ -90,395 +70,215 @@ def capture_runtime_notices(metadata, destination, source_roots=()):
             target = notices / directory / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(original, target)
-            copied[target.relative_to(notices).as_posix()] = hashlib.sha256(target.read_bytes()).hexdigest()
+            copied[target.relative_to(notices).as_posix()] = sha256_file(target)
         records.append({"name": package["name"], "version": package["version"],
                         "cargo_id": identity, "source": package.get("source"),
                         "license": package.get("license"), "files": copied,
                         "missing_upstream_text": not copied})
-    notices.mkdir(exist_ok=True)
+    notices.mkdir(parents=True, exist_ok=True)
     (notices / "manifest.json").write_text(json.dumps({
         "inventory_scope": "resolved Cargo metadata source set, including build dependencies",
         "packages": records,
-    }, indent=2) + "\n")
-
-
-def normalized_platform():
-    """The host Python's platform string as a wheel-style tag."""
-    return sysconfig.get_platform().replace("-", "_").replace(".", "_")
-
-
-def platform_family(tag):
-    """The OS family a wheel platform tag belongs to."""
-    if tag.startswith(("manylinux", "musllinux", "linux_")):
-        return "linux"
-    if tag.startswith("macosx_"):
-        return "macosx"
-    if tag.startswith("win"):
-        return "win"
-    return tag.split("_", 1)[0]
-
-
-def platform_tag_components(platform_tag):
-    """Split a compressed wheel platform tag (a.b) into its component tags."""
-    if not isinstance(platform_tag, str) or not platform_tag:
-        raise RuntimeError("A platform tag must be a non-empty string")
-    components = platform_tag.split(".")
-    if any(not component for component in components):
-        raise RuntimeError(f"Malformed compressed platform tag: {platform_tag!r}")
-    return frozenset(components)
+    }, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def load_pins(root=None):
-    package = Path(root) if root else Path(__file__).resolve().parent
+    package = Path(root) if root else PACKAGE
     return json.loads((package / "ci" / "native-source.json").read_bytes())["native"]
 
 
-def platform_records(pins):
-    records = pins.get("platforms") if isinstance(pins, dict) else None
-    if not isinstance(records, dict) or not records:
-        raise RuntimeError("Native pins declare no wheel platforms")
-    return records
+def manifest_dependency(text, name):
+    """The fields of a `name = { ... }` dependency line in native/Cargo.toml."""
+    match = re.search(r"^" + re.escape(name) + r"\s*=\s*\{([^}]*)\}", text, re.MULTILINE)
+    if not match:
+        raise RuntimeError(f"native/Cargo.toml declares no {name} dependency")
+    body = match.group(1)
+    fields = {}
+    for key in ("git", "version", "rev"):
+        found = re.search(key + r'\s*=\s*"([^"]*)"', body)
+        if found:
+            fields[key] = found.group(1)
+    features = re.search(r"features\s*=\s*\[([^\]]*)\]", body)
+    fields["features"] = re.findall(r'"([^"]*)"', features.group(1)) if features else []
+    return fields
 
 
-def platform_record(pins, platform_tag):
-    records = platform_records(pins)
-    record = records.get(platform_tag)
-    if not isinstance(record, dict):
-        raise RuntimeError(f"Unknown native platform: {platform_tag}")
-    return record
+def lock_packages(text):
+    packages = []
+    for block in re.split(r"(?m)^\[\[package\]\]\s*$", text)[1:]:
+        entry = {}
+        for key in ("name", "version", "source"):
+            found = re.search(r'^' + key + r'\s*=\s*"([^"]*)"', block, re.MULTILINE)
+            if found:
+                entry[key] = found.group(1)
+        packages.append(entry)
+    return packages
 
 
-def platform_targets(record):
-    targets = record.get("targets") if isinstance(record, dict) else None
-    if (not isinstance(targets, list) or not targets
-            or not all(isinstance(target, str) and target for target in targets)):
-        raise RuntimeError("A native platform record must declare its target triples")
-    if len(set(targets)) != len(targets):
-        raise RuntimeError("A native platform record lists a target triple twice")
-    return targets
+def verify_pins(root=None):
+    """Check that native/Cargo.toml and native/Cargo.lock match the public pins."""
+    package = Path(root) if root else PACKAGE
+    pins = load_pins(package)
+    manifest = (package / "native" / "Cargo.toml").read_text(encoding="utf-8")
+    engine = manifest_dependency(manifest, ENGINE)
+    if not engine.get("git", "").rstrip("/").endswith(pins["repository"]):
+        raise RuntimeError("native/Cargo.toml mml-rs dependency differs from the pinned repository")
+    if engine.get("rev") != pins["revision"]:
+        raise RuntimeError("native/Cargo.toml mml-rs revision differs from the source pin")
+    for feature in ("python-extension", "v3", "v4"):
+        if feature not in engine["features"]:
+            raise RuntimeError(f"native/Cargo.toml mml-rs dependency must enable {feature}")
+    pyo3 = manifest_dependency(manifest, "pyo3")
+    if not pyo3.get("version", "").startswith("0.29"):
+        raise RuntimeError("native/Cargo.toml must pin pyo3 0.29")
+    for feature in ("extension-module", "abi3-py310"):
+        if feature not in pyo3["features"]:
+            raise RuntimeError(f"native/Cargo.toml pyo3 dependency must enable {feature}")
+    framework_pin = pins["framework"]
+    lock_path = package / pins["lockfile"]
+    lock = lock_path.read_bytes()
+    if sha256_bytes(lock) != pins["cargo_lock_sha256"]:
+        raise RuntimeError("native/Cargo.lock differs from the admitted pin")
+    packages = lock_packages(lock.decode("utf-8"))
+    locked = {}
+    for name in (ENGINE, FRAMEWORK):
+        matches = [entry for entry in packages if entry.get("name") == name]
+        if len(matches) != 1:
+            raise RuntimeError(f"native/Cargo.lock must lock one {name} package")
+        locked[name] = matches[0]
+    engine_source = locked[ENGINE].get("source") or ""
+    if not engine_source.startswith("git+") or not engine_source.endswith("#" + pins["revision"]):
+        raise RuntimeError("native/Cargo.lock mml-rs source differs from the pinned revision")
+    framework_source = locked[FRAMEWORK].get("source") or ""
+    if (not framework_source.startswith("git+")
+            or not framework_source.endswith("#" + framework_pin["revision"])
+            or framework_pin["repository"] not in framework_source):
+        raise RuntimeError("native/Cargo.lock lutaml-rs source differs from the pinned framework")
+    return pins
 
 
-def platform_library(record, version):
-    """The packaged native library file name a platform's wheel must carry."""
-    pattern = record.get("library") if isinstance(record, dict) else None
-    if not isinstance(pattern, str) or pattern.count("{version}") != 1:
-        raise RuntimeError("A native platform record must declare its expected library file name")
-    name = pattern.replace("{version}", str(version))
-    if not name or "/" in name or "\\" in name:
-        raise RuntimeError(f"Invalid native platform library file name: {name!r}")
-    return name
+def cargo_metadata(manifest_path, environment=None):
+    environment = environment if environment is not None else dict(os.environ)
+    # Fetch every locked dependency (all targets) so the notice inventory sees
+    # the complete resolved source set on any host.
+    subprocess.run(["cargo", "fetch", "--locked", "--manifest-path", str(manifest_path)],
+                   env=environment, check=True)
+    output = subprocess.check_output([
+        "cargo", "metadata", "--locked", "--format-version", "1",
+        "--manifest-path", str(manifest_path),
+    ], env=environment)
+    return output, json.loads(output)
 
 
-def _target_arch(target):
-    prefix = target.split("-", 1)[0]
-    if prefix not in TRIPLE_ARCH:
-        raise RuntimeError(f"Unsupported native target triple: {target!r}")
-    return TRIPLE_ARCH[prefix]
+def verify_metadata(metadata, pins):
+    """The resolved graph's engine and framework packages are the pinned revisions."""
+    resolved = {}
+    for name in (ENGINE, FRAMEWORK):
+        matches = [package for package in metadata["packages"] if package["name"] == name]
+        if len(matches) != 1:
+            raise RuntimeError(f"Cargo resolved {len(matches)} {name} packages")
+        resolved[name] = matches[0]
+    engine = resolved[ENGINE]
+    if not (engine.get("source") or "").endswith("#" + pins["revision"]):
+        raise RuntimeError("Resolved mml-rs differs from the pinned revision")
+    framework = resolved[FRAMEWORK]
+    if not (framework.get("source") or "").endswith("#" + pins["framework"]["revision"]):
+        raise RuntimeError("Resolved lutaml-rs differs from the pinned framework revision")
+    return Path(engine["manifest_path"]).parent, Path(framework["manifest_path"]).parent
 
 
-def platform_arch(platform_tag):
-    """The wheel architecture a platform tag (or compressed tag) names."""
-    if platform_tag in WINDOWS_TARGETS:
-        return _target_arch(WINDOWS_TARGETS[platform_tag])
-    if platform_tag == "macosx_11_0_universal2":
-        return "universal2"
-    arches = {_component_arch(component)
-              for component in platform_tag_components(platform_tag)}
-    if None in arches or len(arches) != 1:
-        raise RuntimeError(f"Malformed platform tag: {platform_tag!r}")
-    return arches.pop()
+def dependency_digest(metadata):
+    lines = sorted(f"{package['name']} {package['version']} {package.get('source') or 'path'}"
+                   for package in metadata["packages"])
+    return sha256_bytes(("\n".join(lines) + "\n").encode("utf-8"))
 
 
-def _component_arch(component):
-    if component.startswith("manylinux2014_"):
-        return component[len("manylinux2014_"):] or None
-    for prefix in ("musllinux_", "manylinux_"):
-        if component.startswith(prefix):
-            parts = component[len(prefix):].split("_", 2)
-            if len(parts) == 3 and all(part.isdigit() for part in parts[:2]):
-                return parts[2] or None
-    return None
+def build_provenance(metadata, pins, engine_root):
+    return {
+        "format": "mml-native-python/2",
+        "distribution": DISTRIBUTION,
+        "extension": EXTENSION,
+        "snapshot_profile": "mml-typed-model-snapshot-v1",
+        "scalar_encoding": "portable-exact-json-v1",
+        "presence": "absent omitted; null and present empty values retained",
+        "ordered_content": "lml-ordered-content-v1",
+        "engine_source": {
+            "repository": "https://github.com/" + pins["repository"],
+            "revision": pins["revision"],
+        },
+        "framework": {
+            "repository": "https://github.com/" + pins["framework"]["repository"],
+            "revision": pins["framework"]["revision"],
+        },
+        "cargo_lock_sha256": pins["cargo_lock_sha256"],
+        "dependencies_sha256": dependency_digest(metadata),
+        "runtime_notices": "runtime-licenses/manifest.json",
+        "model_manifest": json.loads((Path(engine_root) / "model" / "manifest.json").read_text(encoding="utf-8")),
+    }
 
 
-def _validate_container(platform_tag, descriptor, role):
-    if not isinstance(descriptor, dict):
-        raise RuntimeError(f"{platform_tag}: platform record has no {role} description")
-    if not isinstance(descriptor.get("runner"), str) or not descriptor["runner"]:
-        raise RuntimeError(f"{platform_tag}: {role} must name its runner")
-    image = descriptor.get("image")
-    if image is not None:
-        if not isinstance(image, str) or not image:
-            raise RuntimeError(f"{platform_tag}: {role} image must be a non-empty string")
-        if not isinstance(descriptor.get("platform"), str) or not descriptor["platform"]:
-            raise RuntimeError(f"{platform_tag}: {role} container must name its docker platform")
-        if not isinstance(descriptor.get("qemu"), bool) and "qemu" in descriptor:
-            raise RuntimeError(f"{platform_tag}: {role} qemu must be a boolean")
-        python = descriptor.get("python")
-        if role == "build" and "rust-cross/" in image:
-            if python not in (None, ""):
-                raise RuntimeError(f"{platform_tag}: rust-cross images use the host python3")
-        elif not isinstance(python, str) or not python:
-            raise RuntimeError(f"{platform_tag}: {role} container must name its /opt/python interpreter")
-    for key in ("python_arch",):
-        if descriptor.get(key) not in (None, "", "x64", "x86", "arm64"):
-            raise RuntimeError(f"{platform_tag}: {role} has an invalid {key}")
-    return image
+def generate(metadata, pins, engine_root, package_root=PACKAGE):
+    """Render the notices and provenance into a fresh staging directory."""
+    staging = Path(tempfile.mkdtemp(prefix="mml-provenance-"))
+    capture_runtime_notices(metadata, staging, (Path(package_root).resolve(), Path(engine_root).resolve()))
+    provenance = build_provenance(metadata, pins, engine_root)
+    (staging / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n",
+                                              encoding="utf-8", newline="\n")
+    return staging
 
 
-def validate_platform_pins(pins):
-    """Refuse any native platform pin that disagrees with the 14-platform matrix."""
-    records = platform_records(pins)
-    if set(records) != set(SUPPORTED_PLATFORMS):
-        missing = sorted(set(SUPPORTED_PLATFORMS) - set(records))
-        unknown = sorted(set(records) - set(SUPPORTED_PLATFORMS))
-        raise RuntimeError("Native platform pins differ from the supported wheel matrix: "
-                           f"missing={missing}, unknown={unknown}")
-    seen_dist = set()
-    seen_targets = set()
-    for platform_tag in SUPPORTED_PLATFORMS:
-        record = records[platform_tag]
-        if not isinstance(record, dict):
-            raise RuntimeError(f"{platform_tag}: platform record must be an object")
-        dist = record.get("dist")
-        if not isinstance(dist, str) or not dist:
-            raise RuntimeError(f"{platform_tag}: platform record must name its dist")
-        if dist in seen_dist:
-            raise RuntimeError(f"{platform_tag}: duplicate dist name {dist!r}")
-        seen_dist.add(dist)
-        targets = platform_targets(record)
-        for target in targets:
-            if target in seen_targets:
-                raise RuntimeError(f"{platform_tag}: duplicate target triple {target!r}")
-            seen_targets.add(target)
-        library = record.get("library")
-        if not isinstance(library, str) or library.count("{version}") != 1:
-            raise RuntimeError(f"{platform_tag}: expected library file name must contain {{version}}")
-        for version in (3, 4):
-            platform_library(record, version)
-        policy = record.get("policy")
-        if policy not in (None, "manylinux_2_17", "musllinux_1_2"):
-            raise RuntimeError(f"{platform_tag}: unsupported Linux policy {policy!r}")
-        build = record.get("build")
-        image = _validate_container(platform_tag, build, "build")
-        smoke = record.get("smoke")
-        smoke_image = _validate_container(platform_tag, smoke, "smoke")
-        if platform_tag in WINDOWS_TARGETS:
-            if policy is not None:
-                raise RuntimeError(f"{platform_tag}: Windows platforms carry no Linux policy")
-            if targets != [WINDOWS_TARGETS[platform_tag]]:
-                raise RuntimeError(f"{platform_tag}: targets must be [{WINDOWS_TARGETS[platform_tag]!r}]")
-            if not all(platform_library(record, version).endswith(".dll") for version in (3, 4)):
-                raise RuntimeError(f"{platform_tag}: Windows library must be a .dll")
-            if image is not None or smoke_image is not None:
-                raise RuntimeError(f"{platform_tag}: Windows builds run on the runner")
-            if smoke.get("python_arch") != WINDOWS_PYTHON_ARCH[platform_tag]:
-                raise RuntimeError(f"{platform_tag}: smoke Python architecture must be "
-                                   f"{WINDOWS_PYTHON_ARCH[platform_tag]!r}")
-            if build.get("rust") not in (None, "rustup"):
-                raise RuntimeError(f"{platform_tag}: Windows builds use rustup")
-            if build.get("host_build") or build.get("rustflags"):
-                raise RuntimeError(f"{platform_tag}: Windows builds are targeted, not host builds")
-        elif platform_tag == "macosx_11_0_universal2":
-            if policy is not None:
-                raise RuntimeError(f"{platform_tag}: macOS carries no Linux policy")
-            if sorted(targets) != MACOS_UNIVERSAL_TARGETS:
-                raise RuntimeError(f"{platform_tag}: universal2 builds must target both darwin triples")
-            if not all(platform_library(record, version).endswith(".so") for version in (3, 4)):
-                raise RuntimeError(f"{platform_tag}: macOS library must be the packaged .so name")
-            if image is not None or smoke_image is not None:
-                raise RuntimeError(f"{platform_tag}: macOS builds run on the runner")
-            if smoke.get("python_arch") not in (None, ""):
-                raise RuntimeError(f"{platform_tag}: macOS smoke uses the runner Python")
-            if build.get("rust") not in (None, "rustup"):
-                raise RuntimeError(f"{platform_tag}: macOS builds use rustup")
-            if build.get("host_build") or build.get("rustflags"):
-                raise RuntimeError(f"{platform_tag}: macOS universal2 builds are targeted")
-        else:
-            components = platform_tag_components(platform_tag)
-            arches = {_component_arch(component) for component in components}
-            if None in arches or len(arches) != 1:
-                raise RuntimeError(f"{platform_tag}: malformed Linux platform tag")
-            arch = arches.pop()
-            if len(targets) != 1:
-                raise RuntimeError(f"{platform_tag}: Linux platform builds one target triple")
-            target = targets[0]
-            if _target_arch(target) != arch:
-                raise RuntimeError(f"{platform_tag}: target {target!r} does not match architecture {arch!r}")
-            if image is None or smoke_image is None:
-                raise RuntimeError(f"{platform_tag}: Linux builds and smoke run in pinned containers")
-            if not all(platform_library(record, version).endswith(".so") for version in (3, 4)):
-                raise RuntimeError(f"{platform_tag}: Linux library must be a .so")
-            rust = build.get("rust")
-            if rust != "rustup":
-                raise RuntimeError(f"{platform_tag}: Linux builds use rustup")
-            host_build = bool(build.get("host_build", False))
-            rustflags = build.get("rustflags") or []
-            if not isinstance(rustflags, list) or not all(isinstance(flag, str) for flag in rustflags):
-                raise RuntimeError(f"{platform_tag}: rustflags must be a list of strings")
-            if policy == "manylinux_2_17":
-                if components != frozenset({f"manylinux_2_17_{arch}", f"manylinux2014_{arch}"}):
-                    raise RuntimeError(f"{platform_tag}: malformed manylinux2014 platform tag")
-                if "-linux-gnu" not in target:
-                    raise RuntimeError(f"{platform_tag}: manylinux2014 needs a GNU Linux target")
-                if host_build or rustflags:
-                    raise RuntimeError(f"{platform_tag}: manylinux2014 builds use rustup --target")
-            else:
-                if components != frozenset({f"musllinux_1_2_{arch}"}):
-                    raise RuntimeError(f"{platform_tag}: malformed musllinux_1_2 platform tag")
-                if "-linux-musl" not in target:
-                    raise RuntimeError(f"{platform_tag}: musllinux_1_2 needs a musl target")
-                if "-C target-feature=-crt-static" not in rustflags:
-                    raise RuntimeError(f"{platform_tag}: musl builds need the dynamic CRT flag")
-            if smoke.get("qemu") not in (None, True, False):
-                raise RuntimeError(f"{platform_tag}: smoke qemu must be a boolean")
-    return records
+def files_under(directory):
+    return {path.relative_to(directory).as_posix(): path.read_bytes()
+            for path in sorted(Path(directory).rglob("*")) if path.is_file()}
 
 
-def cargo_library(triple=None):
-    """The cdylib file name cargo emits for a target (or the host)."""
-    if triple is None:
-        if sys.platform == "win32":
-            return "mml_native.dll"
-        if sys.platform == "darwin":
-            return "libmml_native.dylib"
-        return "libmml_native.so"
-    if triple.endswith("-pc-windows-msvc"):
-        return "mml_native.dll"
-    if triple.endswith("-apple-darwin"):
-        return "libmml_native.dylib"
-    return "libmml_native.so"
+def install(staging, destination):
+    destination = Path(destination)
+    runtime = destination / "runtime-licenses"
+    if runtime.exists():
+        shutil.rmtree(runtime)
+    shutil.copytree(Path(staging) / "runtime-licenses", runtime)
+    shutil.copy2(Path(staging) / "provenance.json", destination / "provenance.json")
 
 
-def host_library(version):
-    return (f"mml_native_v{version}.dll" if sys.platform == "win32"
-            else f"libmml_native_v{version}.so")
-
-
-def rustc_host():
-    output = subprocess.check_output(["rustc", "-vV"], text=True)
-    for line in output.splitlines():
-        if line.startswith("host: "):
-            return line.split(": ", 1)[1].strip()
-    raise RuntimeError("rustc -vV did not report a host triple")
+def check(staging, destination):
+    destination = Path(destination)
+    expected = files_under(staging)
+    committed = {}
+    for relative in expected:
+        target = destination / relative
+        if not target.is_file():
+            raise RuntimeError(f"Committed provenance is missing {relative}; run build_native.py")
+        committed[relative] = target.read_bytes()
+    extra = [path.relative_to(destination).as_posix()
+             for path in sorted((destination / "runtime-licenses").rglob("*"))
+             if path.is_file()]
+    unexpected = sorted(set(extra) - set(expected))
+    if unexpected:
+        raise RuntimeError(f"Committed runtime notices list files no longer resolved: {unexpected}")
+    for relative, data in expected.items():
+        if committed[relative] != data:
+            raise RuntimeError(f"Committed provenance differs from the resolved set: {relative}")
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--framework-source", type=Path, required=True)
-    parser.add_argument("--rust-source", type=Path,
-                        default=Path(__file__).resolve().parent.parent / "mml-rs")
-    parser.add_argument("--target-dir", type=Path,
-                        default=Path(__file__).resolve().parent / "build" / "native")
-    parser.add_argument("--platform-tag",
-                        help="Pinned wheel platform to build (default: the host platform)")
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--manifest-path", type=Path, default=PACKAGE / "native" / "Cargo.toml")
+    parser.add_argument("--destination", type=Path, default=PACKAGE / "src" / "mml")
+    parser.add_argument("--check", action="store_true",
+                        help="refuse when the committed provenance and notices differ")
     arguments = parser.parse_args()
-    package = Path(__file__).resolve().parent
-    framework = arguments.framework_source.resolve()
-    source = arguments.rust_source.resolve()
-    target = arguments.target_dir.resolve()
-    destination = package / "src" / "mml" / "_native"
-    destination.mkdir(parents=True, exist_ok=True)
-    environment = dict(os.environ)
-    environment["CARGO_PROFILE_DEV_DEBUG"] = "0"
-    environment["CARGO_PROFILE_DEV_CODEGEN_UNITS"] = "64"
-    environment["CARGO_INCREMENTAL"] = "0"
-    environment["CARGO_BUILD_JOBS"] = "1"
-    if sys.platform == "win32":
-        environment["CARGO_PROFILE_DEV_OPT_LEVEL"] = "1"
-    pins = load_pins(package)
-    validate_platform_pins(pins)
-    if arguments.platform_tag:
-        platform_tag = arguments.platform_tag
-        record = platform_record(pins, platform_tag)
-        targets = platform_targets(record)
-        build = record["build"]
-        host_build = bool(build.get("host_build", False))
-        if host_build and len(targets) != 1:
-            raise RuntimeError(f"{platform_tag}: host builds target one architecture")
-        rustflags = build.get("rustflags") or []
-        if rustflags:
-            existing = environment.get("RUSTFLAGS")
-            environment["RUSTFLAGS"] = " ".join(([existing] if existing else []) + rustflags)
-        # The rust-cross images export CARGO_BUILD_TARGET; an explicit --target
-        # (or a host build) must never be overridden by the container default.
-        environment.pop("CARGO_BUILD_TARGET", None)
-        expected = {version: platform_library(record, version) for version in (3, 4)}
-    else:
-        platform_tag = normalized_platform()
-        record = None
-        host_build = True
-        targets = [rustc_host()]
-        expected = {version: host_library(version) for version in (3, 4)}
-    if source_identity(source)["commit"] != pins["revision"]:
-        raise RuntimeError("Native checkout differs from the public source pin")
-    if source_identity(framework)["commit"] != pins["framework"]["revision"]:
-        raise RuntimeError("Framework checkout differs from the public source pin")
-    lock = source / pins["lockfile"]
-    if hashlib.sha256(lock.read_bytes()).hexdigest() != pins["cargo_lock_sha256"]:
-        raise RuntimeError("Native workspace Cargo.lock differs from its admitted bytes")
-    libraries = {}
-    for version in (3, 4):
-        slices = []
-        if host_build:
-            subprocess.run([
-                "cargo", "build", "--locked", "--manifest-path", str(source / "native" / "Cargo.toml"),
-                "--target-dir", str(target), "--no-default-features",
-                "--features", f"v{version}",
-            ], env=environment, check=True)
-            slices.append(target / "debug" / cargo_library(targets[0] if record else None))
+    pins = verify_pins()
+    _, metadata = cargo_metadata(arguments.manifest_path)
+    engine_root, _ = verify_metadata(metadata, pins)
+    staging = generate(metadata, pins, engine_root)
+    try:
+        if arguments.check:
+            check(staging, arguments.destination)
         else:
-            for triple in targets:
-                subprocess.run([
-                    "cargo", "build", "--locked", "--manifest-path", str(source / "native" / "Cargo.toml"),
-                    "--target-dir", str(target), "--no-default-features",
-                    "--features", f"v{version}", "--target", triple,
-                ], env=environment, check=True)
-                slices.append(target / triple / "debug" / cargo_library(triple))
-        library = destination / expected[version]
-        if len(slices) == 1:
-            shutil.copy2(slices[0], library)
-        else:
-            if sys.platform != "darwin" or record is None:
-                raise RuntimeError(f"{platform_tag}: merging {len(slices)} slices needs lipo")
-            subprocess.run(["lipo", "-create", *[str(slice) for slice in slices],
-                            "-output", str(library)], check=True)
-        libraries[str(version)] = {
-            "file": library.name,
-            "sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
-        }
-    metadata_bytes = subprocess.check_output([
-        "cargo", "metadata", "--locked", "--format-version", "1", "--manifest-path",
-        str(source / "native" / "Cargo.toml"), "--no-default-features", "--features", "v4",
-    ], env=environment)
-    evidence = package / ".ci-evidence"
-    evidence.mkdir(exist_ok=True)
-    (evidence / "native-cargo-metadata.json").write_bytes(metadata_bytes)
-    metadata = json.loads(metadata_bytes)
-    resolved_sdk = [p for p in metadata["packages"] if p["name"] == "lutaml-rs"]
-    if len(resolved_sdk) != 1 or not (resolved_sdk[0].get("source") or "").endswith(
-            "#" + pins["framework"]["revision"]):
-        raise RuntimeError("Resolved SDK differs from the public framework pin")
-    capture_runtime_notices(metadata, destination, (source, framework))
-    if hashlib.sha256(lock.read_bytes()).hexdigest() != pins["cargo_lock_sha256"]:
-        raise RuntimeError("Native build changed its admitted Cargo.lock")
-    for checkout in (source, framework):
-        subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], cwd=checkout, check=True)
-    provenance = {
-        "native_source": source_identity(source),
-        "framework_identity": source_identity(framework),
-        "cargo_lock_sha256": hashlib.sha256((source / "native" / "Cargo.lock").read_bytes()).hexdigest(),
-        "cargo_metadata_sha256": hashlib.sha256(metadata_bytes).hexdigest(),
-        "runtime_notices": "runtime-licenses/manifest.json",
-        "format": "mml-native-python/1",
-        "platform_tag": platform_tag,
-        "targets": targets,
-        "host_build": host_build,
-        "model_manifest": json.loads((source / "model" / "manifest.json").read_text(encoding="utf-8")),
-        "libraries": libraries,
-        "framework_source": str(framework),
-        "rust_source": str(source),
-    }
-    (destination / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+            install(staging, arguments.destination)
+    finally:
+        shutil.rmtree(staging)
 
 
 if __name__ == "__main__":

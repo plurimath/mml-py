@@ -3,8 +3,8 @@
 .testsuite/
 .ci-venv/
 .ci-build-venv/
-.native/
-.native-src/
 dist/
 
 __pycache__/
+native/target/
+target/

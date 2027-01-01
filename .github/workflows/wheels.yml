@@ -1,236 +1,158 @@
 name: Wheels
 
-# Builds one release wheel for each of the 14 supported platforms from the
-# pinned native core and uploads them as workflow artifacts. Publishing to
-# PyPI is the separate, owner-gated publish.yml (trusted publishing).
-#
-# Matrix (14 wheels), matching the fleet reference:
-#
-#   macOS       macosx_11_0_universal2 (x86_64 + aarch64 dylibs, lipo'd)
-#   Linux glibc manylinux_2_17_<arch>.manylinux2014_<arch>
-#               x86_64 i686 aarch64 armv7l ppc64le s390x
-#   Linux musl  musllinux_1_2_<arch>
-#               x86_64 i686 aarch64 armv7l
-#   Windows     win_amd64 win32 win_arm64
-#
-# Per-platform Rust targets, expected library file names, Linux policies and
-# build/smoke containers live in ci/native-source.json (native.platforms); the
-# `platforms` job turns that pin file into the two job matrices below, so the
-# pin file is the single source of truth.
-#
-# Every Linux leg builds inside the pinned container for its platform:
-#
-#   x86_64 / i686 manylinux   native pypa manylinux2014 container (i686 runs
-#                             32-bit natively on the x86_64 runner)
-#   aarch64 manylinux         native arm64 runner + manylinux2014_aarch64
-#   ppc64le / s390x           cross-built in the rust-cross manylinux2014-cross
-#                              image, wheel built/tagged/smoke-tested under
-#                              qemu in the target pypa manylinux2014 image
-#   armv7l manylinux          cross-built in rust-cross manylinux2014-cross:armv7;
-#                             the wheel is built/tagged/smoke-tested under qemu
-#                             in manylinux_2_31_armv7l (auditwheel still proves
-#                             the bundled library needs no glibc symbol > 2.17)
-#   musl x86_64 / aarch64      native pypa musllinux_1_2 containers (rustup
-#                             musl host, dynamic CRT flag)
-#   musl i686 / armv7l         cross-built in the rust-cross
-#                             musllinux_1_2-cross images (64-bit rustc to the
-#                             32-bit musl targets; the pypa musllinux images'
-#                             own 32-bit rustc runs out of address space on the
-#                             generated mml-rs crate); the wheel is
-#                             built/tagged/smoke-tested in the target pypa
-#                             musllinux_1_2 image (armv7l under qemu)
-#
-# The wheel is pure Python apart from the vendored native libraries, so it
-# stays `py3-none-<platform>`; wheel_tags.py verifies the in-wheel provenance
-# against the pins, measures Linux policies with auditwheel (the measured
-# policy must be the pinned family/arch, no newer), retags with the explicit
-# pinned platform tag (never linux_*) and runs twine check. Each wheel then
-# replays the repository fixtures against the installed wheel where the
-# platform's Python can run (native containers, qemu targets, macOS, Windows).
+# Builds one release wheel per platform from the pinned mml-rs revision
+# (native/Cargo.toml), smokes the installed wheel on the platform that built
+# it, and uploads it as a workflow artifact. Publishing to PyPI is the
+# separate, owner-gated publish.yml. The wheel is a PyO3 extension: maturin
+# compiles the engine into `mml._native`, and the abi3-py310 feature lets one
+# wheel per platform serve every Python >= 3.10.
 
 on:
   workflow_dispatch:
   workflow_call:
   pull_request:
     paths:
-      - '.github/workflows/wheels.yml'
-      - '.github/workflows/publish.yml'
-      - 'scripts/**'
-      - 'build_native.py'
-      - 'setup.py'
       - 'pyproject.toml'
-      - 'ci/native-source.json'
+      - 'native/**'
+      - 'src/**'
       - 'tests/**'
+      - '.github/workflows/wheels.yml'
 
 permissions:
   contents: read
 
 concurrency:
-  group: wheels-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  platforms:
-    name: Platform pins
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      build: ${{ steps.matrix.outputs.build }}
-      installed: ${{ steps.matrix.outputs.installed }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Verify the per-platform pins and matrices
-        run: python -m unittest discover -s tests -p test_build_native.py -v
-      - name: Emit the job matrices from ci/native-source.json
-        id: matrix
-        run: python scripts/ci.py matrix >> "$GITHUB_OUTPUT"
-
-  native:
-    name: Native (${{ matrix.dist }})
-    needs: platforms
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 240
+  build:
+    name: Wheel ${{ matrix.dist }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.platforms.outputs.build) }}
+      matrix:
+        # The semalume matrix: 14 platforms (6 manylinux, 4 musllinux,
+        # macOS universal2, 3 Windows). Targets without a runner Python
+        # (i686, armv7, ppc64le, s390x, musl i686/armv7) are built in
+        # maturin's cross containers and carry smoke: false.
+        include:
+          # Linux GNU (manylinux2014).
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            dist: manylinux-x86_64
+          - os: ubuntu-22.04
+            target: i686-unknown-linux-gnu
+            dist: manylinux-i686
+            smoke: false
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            dist: manylinux-aarch64
+          - os: ubuntu-22.04
+            target: armv7-unknown-linux-gnueabihf
+            dist: manylinux-armv7l
+            smoke: false
+          - os: ubuntu-22.04
+            target: powerpc64le-unknown-linux-gnu
+            dist: manylinux-ppc64le
+            smoke: false
+          - os: ubuntu-22.04
+            target: s390x-unknown-linux-gnu
+            dist: manylinux-s390x
+            smoke: false
+          # Linux musl (musllinux_1_2) — a musl wheel installs on musl
+          # Python only, so it smokes inside Alpine under smoke_platform.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            dist: musllinux-x86_64
+            smoke_platform: linux/amd64
+          - os: ubuntu-22.04
+            target: i686-unknown-linux-musl
+            manylinux: musllinux_1_2
+            dist: musllinux-i686
+            smoke: false
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            manylinux: musllinux_1_2
+            dist: musllinux-aarch64
+            smoke_platform: linux/arm64
+          - os: ubuntu-22.04
+            target: armv7-unknown-linux-musleabihf
+            manylinux: musllinux_1_2
+            dist: musllinux-armv7l
+            smoke: false
+          # macOS universal2 (arm64 + x86_64 in one wheel).
+          - os: macos-15
+            target: universal2-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            dist: macos-universal
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            dist: win-amd64
+          # win32: the x86 interpreter runs on the x64 runner.
+          - os: windows-2022
+            target: i686-pc-windows-msvc
+            dist: win-x86
+            python_arch: x86
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            dist: win-arm64
     steps:
       - uses: actions/checkout@v4
-      - name: Set up QEMU for the emulated build container
-        if: matrix.image != '' && matrix.qemu
-        uses: docker/setup-qemu-action@v3
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          platforms: all
+          targets: ${{ matrix.rust_targets || matrix.target }}
       - uses: actions/setup-python@v5
-        if: matrix.image == ''
-        with:
-          python-version: '3.12'
-      - name: Install the pinned Rust toolchain
-        if: matrix.image == ''
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.95.0'
-      - name: Install the target Rust standard libraries
-        if: matrix.image == '' && matrix.rust_targets != ''
-        shell: bash
-        run: rustup target add ${{ matrix.rust_targets }}
-      - name: Reuse only the matching native source and compiler cache
-        if: matrix.image == ''
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/src
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            ~/.cargo/git/db
-            ~/.cargo/git/checkouts
-            .native-src/target
-            .native-src/rust
-            .native-src/framework
-          key: mml-native-${{ runner.os }}-${{ runner.arch }}-${{ matrix.platform_tag }}-rust195-${{ hashFiles('ci/native-source.json', 'build_native.py') }}
-      - name: Build the pinned native stage in the platform container
-        if: matrix.image != ''
-        shell: bash
-        run: |
-          docker run --rm --platform "${{ matrix.docker_platform }}" \
-            -e MML_CONTAINER_PYTHON="${{ matrix.python }}" \
-            -v "$GITHUB_WORKSPACE":/io -w /io \
-            "${{ matrix.image }}" \
-            bash scripts/in-container.sh container-build --platform-tag "${{ matrix.platform_tag }}"
-      - name: Build the pinned native stage on the runner
-        if: matrix.image == ''
-        run: python scripts/ci.py build-native --platform-tag "${{ matrix.platform_tag }}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: native-${{ matrix.dist }}
-          include-hidden-files: true
-          path: .native/*
-          if-no-files-found: error
-          retention-days: 3
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: native-evidence-${{ matrix.dist }}
-          path: .ci-evidence/*
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 3
-
-  installed:
-    name: Wheel (${{ matrix.dist }})
-    needs: [platforms, native]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.platforms.outputs.installed) }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up QEMU for the target container
-        if: matrix.image != '' && matrix.qemu
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: all
-      - uses: actions/setup-python@v5
-        if: matrix.image == '' && matrix.python_arch == ''
+        if: matrix.python_arch != 'x86'
         with:
           python-version: '3.12'
       - uses: actions/setup-python@v5
-        if: matrix.image == '' && matrix.python_arch != ''
+        if: matrix.python_arch == 'x86'
         with:
           python-version: '3.12'
-          architecture: ${{ matrix.python_arch }}
-      - uses: actions/download-artifact@v4
+          architecture: x86
+      - name: Build the wheel
+        uses: PyO3/maturin-action@v1
         with:
-          name: native-${{ matrix.dist }}
-          path: .native
-      - name: Build, tag, install and test the wheel in the target container
-        if: matrix.image != ''
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          args: --release --out dist --find-interpreter
+      - name: Smoke the installed wheel
+        # cross-only targets have no runner Python that installs the wheel
+        if: matrix.smoke != false
         shell: bash
         run: |
-          docker run --rm --platform "${{ matrix.docker_platform }}" \
-            -e MML_CONTAINER_PYTHON="${{ matrix.python }}" \
-            -v "$GITHUB_WORKSPACE":/io -w /io \
-            "${{ matrix.image }}" \
-            bash scripts/in-container.sh container-install --platform-tag "${{ matrix.platform_tag }}"
-      - name: Build, tag, install and test the wheel on the runner
-        if: matrix.image == ''
-        shell: bash
-        run: |
-          python scripts/ci.py install-wheel --platform-tag "${{ matrix.platform_tag }}"
-          python scripts/ci.py test-installed
-      - name: Verify the universal2 libraries carry both slices
-        if: matrix.platform_tag == 'macosx_11_0_universal2'
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf "$RUNNER_TEMP/lipo-check"
-          python -m zipfile -e dist/*.whl "$RUNNER_TEMP/lipo-check"
-          for lib in "$RUNNER_TEMP"/lipo-check/mml/_native/libmml_native_v*.so; do
-            arches="$(lipo -archs "$lib")"
-            echo "$lib: $arches"
-            echo "$arches" | grep -qw x86_64
-            echo "$arches" | grep -qw arm64
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: evidence-${{ matrix.dist }}
-          include-hidden-files: true
-          path: .ci-evidence/*
-          if-no-files-found: warn
-          retention-days: 7
+          wheel=$(ls "$GITHUB_WORKSPACE"/dist/*.whl)
+          if [ -n "${{ matrix.smoke_platform }}" ]; then
+            # a musllinux wheel installs on musl Python only: smoke it in
+            # the Alpine container for its platform
+            docker run --rm --platform "${{ matrix.smoke_platform }}" \
+              -v "$GITHUB_WORKSPACE":/io -w /io alpine:3.20 sh -c '
+                set -e
+                apk add -q python3 py3-pip
+                PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -q dist/*.whl
+                mkdir -p /tmp/mml-tests
+                cp -r /io/tests/. /tmp/mml-tests/
+                cd /tmp/mml-tests
+                python3 -m unittest -v test_native test_platform
+              '
+            exit $?
+          fi
+          python -m pip install "$wheel"
+          mkdir -p "$RUNNER_TEMP/mml-tests"
+          cp -r "$GITHUB_WORKSPACE/tests/." "$RUNNER_TEMP/mml-tests/"
+          cd "$RUNNER_TEMP/mml-tests"
+          python -m unittest -v test_native test_platform
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.dist }}
-          path: dist/mml-*.whl
+          path: dist/*.whl
           if-no-files-found: error
 
   smoke-macos-intel:
     name: Smoke (macos-x86_64)
-    needs: installed
+    needs: build
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -247,5 +169,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install dist/*.whl
-          cd tests
+          mkdir -p "$RUNNER_TEMP/mml-tests"
+          cp -r tests/. "$RUNNER_TEMP/mml-tests/"
+          cd "$RUNNER_TEMP/mml-tests"
           python -m unittest -v test_native test_platform

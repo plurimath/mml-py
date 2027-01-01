@@ -1,24 +1,15 @@
+"""Pins, provenance, notices and the PyO3 packaging contract of mml-py."""
+
 import copy
 import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
-from build_native import (
-    SUPPORTED_PLATFORMS,
-    capture_runtime_notices,
-    cargo_library,
-    load_pins,
-    platform_arch,
-    platform_family,
-    platform_library,
-    platform_record,
-    platform_tag_components,
-    platform_targets,
-    validate_platform_pins,
-)
+import build_native
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,25 +21,10 @@ def load_script(name, relative):
     return module
 
 
-ci = load_script("ci_under_test", "scripts/ci.py")
 wheel_tags = load_script("wheel_tags_under_test", "scripts/wheel_tags.py")
+ci = load_script("ci_under_test", "scripts/ci.py")
 
-EXPECTED_TARGETS = {
-    "manylinux_2_17_x86_64.manylinux2014_x86_64": ["x86_64-unknown-linux-gnu"],
-    "manylinux_2_17_i686.manylinux2014_i686": ["i686-unknown-linux-gnu"],
-    "manylinux_2_17_aarch64.manylinux2014_aarch64": ["aarch64-unknown-linux-gnu"],
-    "manylinux_2_17_armv7l.manylinux2014_armv7l": ["armv7-unknown-linux-gnueabihf"],
-    "manylinux_2_17_ppc64le.manylinux2014_ppc64le": ["powerpc64le-unknown-linux-gnu"],
-    "manylinux_2_17_s390x.manylinux2014_s390x": ["s390x-unknown-linux-gnu"],
-    "musllinux_1_2_x86_64": ["x86_64-unknown-linux-musl"],
-    "musllinux_1_2_i686": ["i686-unknown-linux-musl"],
-    "musllinux_1_2_aarch64": ["aarch64-unknown-linux-musl"],
-    "musllinux_1_2_armv7l": ["armv7-unknown-linux-musleabihf"],
-    "macosx_11_0_universal2": ["x86_64-apple-darwin", "aarch64-apple-darwin"],
-    "win_amd64": ["x86_64-pc-windows-msvc"],
-    "win32": ["i686-pc-windows-msvc"],
-    "win_arm64": ["aarch64-pc-windows-msvc"],
-}
+CONFIG = json.loads((ROOT / "ci" / "native-source.json").read_bytes())
 
 
 class NoticeCaptureTests(unittest.TestCase):
@@ -69,7 +45,7 @@ class NoticeCaptureTests(unittest.TestCase):
             ]}
             destination = root / "output"
             destination.mkdir()
-            capture_runtime_notices(metadata, destination)
+            build_native.capture_runtime_notices(metadata, destination)
             notices = destination / "runtime-licenses"
             records = json.loads((notices / "manifest.json").read_text(encoding="utf-8"))["packages"]
             self.assertEqual(len(records[0]["files"]), 1)
@@ -87,10 +63,10 @@ class NoticeCaptureTests(unittest.TestCase):
                          "manifest_path": str(root / "Cargo.toml"),
                          "license_file": "MISSING"}]}
             with self.assertRaisesRegex(RuntimeError, "Missing declared license"):
-                capture_runtime_notices(metadata, root)
+                build_native.capture_runtime_notices(metadata, root)
             metadata["packages"][0]["manifest_path"] = str(root / "missing/Cargo.toml")
             with self.assertRaisesRegex(RuntimeError, "Missing resolved notice source"):
-                capture_runtime_notices(metadata, root)
+                build_native.capture_runtime_notices(metadata, root)
 
     def test_repository_license_covers_nested_native_workspace(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -102,237 +78,205 @@ class NoticeCaptureTests(unittest.TestCase):
                          "manifest_path": str(native / "Cargo.toml"), "license": None}]}
             destination = root / "output"
             destination.mkdir()
-            capture_runtime_notices(metadata, destination, (root,))
+            build_native.capture_runtime_notices(metadata, destination, (root,))
             notices = destination / "runtime-licenses"
             entry = json.loads((notices / "manifest.json").read_text(encoding="utf-8"))["packages"][0]
             self.assertFalse(entry["missing_upstream_text"])
             self.assertTrue(any(name.endswith("/repository-LICENSE.md") for name in entry["files"]))
 
+    def test_path_dependency_identity_is_checkout_independent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            first = root / "one"
+            second = root / "two"
+            first.mkdir()
+            second.mkdir()
+            (first / "LICENSE.md").write_bytes(b"same license\n")
+            (second / "LICENSE.md").write_bytes(b"same license\n")
+            metadata = {"packages": [
+                {"name": "native", "version": "1", "manifest_path": str(first / "Cargo.toml"),
+                 "id": "path+file:///checkout/one#native@1"},
+                {"name": "native", "version": "1", "manifest_path": str(second / "Cargo.toml"),
+                 "id": "path+file:///other/checkout/two#native@1"},
+            ]}
+            for index, source in enumerate((first, second)):
+                destination = root / f"out-{index}"
+                destination.mkdir()
+                build_native.capture_runtime_notices(
+                    {"packages": [metadata["packages"][index]]}, destination)
+            left = sorted(path.relative_to(root / "out-0").as_posix()
+                          for path in (root / "out-0").rglob("*") if path.is_file())
+            right = sorted(path.relative_to(root / "out-1").as_posix()
+                           for path in (root / "out-1").rglob("*") if path.is_file())
+            self.assertEqual(left, right)
 
-class PlatformPinTests(unittest.TestCase):
-    def test_pins_cover_the_fourteen_platform_matrix(self):
-        pins = load_pins(ROOT)
-        records = validate_platform_pins(pins)
-        self.assertEqual(len(SUPPORTED_PLATFORMS), 14)
-        self.assertEqual(set(records), set(SUPPORTED_PLATFORMS))
-        for platform_tag, targets in EXPECTED_TARGETS.items():
-            record = platform_record(pins, platform_tag)
-            self.assertEqual(platform_targets(record), targets, platform_tag)
-            library = record["library"]
-            self.assertEqual(platform_library(record, 3), library.replace("{version}", "3"), platform_tag)
-            self.assertEqual(platform_library(record, 4), library.replace("{version}", "4"), platform_tag)
-            suffix = ".dll" if platform_tag.startswith("win") else ".so"
-            self.assertTrue(platform_library(record, 3).endswith(suffix), platform_tag)
 
-    def test_linux_platforms_pin_their_containers_and_policies(self):
-        pins = load_pins(ROOT)
-        images = {
-            "manylinux_2_17_x86_64.manylinux2014_x86_64": ("quay.io/pypa/manylinux2014_x86_64:2026.12.19-1", "linux/amd64"),
-            "manylinux_2_17_i686.manylinux2014_i686": ("quay.io/pypa/manylinux2014_i686:2026.12.19-1", "linux/386"),
-            "manylinux_2_17_aarch64.manylinux2014_aarch64": ("quay.io/pypa/manylinux2014_aarch64:2026.12.19-1", "linux/arm64"),
-            "manylinux_2_17_armv7l.manylinux2014_armv7l": ("ghcr.io/rust-cross/manylinux2014-cross:armv7", "linux/amd64"),
-            "manylinux_2_17_ppc64le.manylinux2014_ppc64le": ("ghcr.io/rust-cross/manylinux2014-cross:ppc64le", "linux/amd64"),
-            "manylinux_2_17_s390x.manylinux2014_s390x": ("ghcr.io/rust-cross/manylinux2014-cross:s390x", "linux/amd64"),
-            "musllinux_1_2_x86_64": ("quay.io/pypa/musllinux_1_2_x86_64:2026.12.19-1", "linux/amd64"),
-            "musllinux_1_2_i686": ("ghcr.io/rust-cross/musllinux_1_2-cross:i686", "linux/amd64"),
-            "musllinux_1_2_aarch64": ("quay.io/pypa/musllinux_1_2_aarch64:2026.12.19-1", "linux/arm64"),
-            "musllinux_1_2_armv7l": ("ghcr.io/rust-cross/musllinux_1_2-cross:armv7l", "linux/amd64"),
-        }
-        for platform_tag, (image, docker_platform) in images.items():
-            record = platform_record(pins, platform_tag)
-            self.assertEqual(record["build"]["image"], image, platform_tag)
-            self.assertEqual(record["build"]["platform"], docker_platform, platform_tag)
-            self.assertEqual(record["policy"], "musllinux_1_2" if platform_tag.startswith("musl") else "manylinux_2_17")
-            if "rust-cross/" in image:
-                self.assertFalse(record["build"].get("python"), platform_tag)
-                self.assertFalse(record["build"].get("qemu", False), platform_tag)
-            else:
-                self.assertTrue(record["build"].get("python"), platform_tag)
-            self.assertFalse(record["build"].get("qemu", False), platform_tag)
-        for platform_tag in ("musllinux_1_2_x86_64", "musllinux_1_2_aarch64"):
-            build = platform_record(pins, platform_tag)["build"]
-            self.assertEqual(build["rust"], "rustup")
-            self.assertTrue(build["host_build"])
-            self.assertEqual(build["rustflags"], ["-C target-feature=-crt-static"])
-        for platform_tag in ("musllinux_1_2_i686", "musllinux_1_2_armv7l"):
-            build = platform_record(pins, platform_tag)["build"]
-            self.assertEqual(build["rust"], "rustup")
-            self.assertFalse(build.get("host_build", False))
-            self.assertEqual(build["rustflags"], ["-C target-feature=-crt-static"])
-            self.assertIn("rust-cross/musllinux_1_2-cross", build["image"])
-        for platform_tag, target in EXPECTED_TARGETS.items():
-            if platform_tag.startswith("manylinux"):
-                build = platform_record(pins, platform_tag)["build"]
-                self.assertEqual(build["rust"], "rustup", platform_tag)
-                self.assertFalse(build.get("host_build", False), platform_tag)
-                self.assertTrue(target[0].startswith(("x86_64", "i686", "aarch64", "armv7", "powerpc64le", "s390x")))
+class PinTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "ci").mkdir()
+        (self.root / "native").mkdir()
+        shutil.copy2(ROOT / "ci/native-source.json", self.root / "ci/native-source.json")
+        shutil.copy2(ROOT / "native/Cargo.toml", self.root / "native/Cargo.toml")
+        shutil.copy2(ROOT / "native/Cargo.lock", self.root / "native/Cargo.lock")
 
-    def test_smoke_cells_cover_qemu_and_host_platforms(self):
-        pins = load_pins(ROOT)
-        qemu = {
-            "manylinux_2_17_armv7l.manylinux2014_armv7l",
-            "manylinux_2_17_ppc64le.manylinux2014_ppc64le",
-            "manylinux_2_17_s390x.manylinux2014_s390x",
-            "musllinux_1_2_armv7l",
-        }
-        for platform_tag in SUPPORTED_PLATFORMS:
-            smoke = platform_record(pins, platform_tag)["smoke"]
-            if platform_tag.startswith(("manylinux", "musllinux")):
-                self.assertTrue(smoke["image"].startswith(("quay.io/pypa/", "ghcr.io/rust-cross/")), platform_tag)
-                self.assertTrue(smoke["python"], platform_tag)
-                self.assertEqual(smoke["qemu"], platform_tag in qemu, platform_tag)
-            else:
-                self.assertNotIn("image", smoke, platform_tag)
-        self.assertEqual(platform_record(pins, "macosx_11_0_universal2")["smoke"], {"runner": "macos-15"})
-        self.assertEqual(platform_record(pins, "win32")["smoke"]["python_arch"], "x86")
-        self.assertEqual(platform_record(pins, "win_arm64")["build"]["runner"], "windows-11-arm")
-        self.assertEqual(platform_record(pins, "win_arm64")["smoke"]["python_arch"], "arm64")
+    def tearDown(self):
+        self.tmp.cleanup()
 
-    def test_inconsistent_platform_pins_are_refused(self):
-        pins = load_pins(ROOT)
+    def assert_refuses(self, mutate):
+        saved = {path: path.read_bytes() for path in (
+            self.root / "ci/native-source.json", self.root / "native/Cargo.toml",
+            self.root / "native/Cargo.lock")}
+        try:
+            mutate()
+            with self.assertRaises(RuntimeError):
+                build_native.verify_pins(self.root)
+        finally:
+            for path, data in saved.items():
+                path.write_bytes(data)
+
+    def change_pins(self, change):
+        path = self.root / "ci/native-source.json"
+        data = json.loads(path.read_bytes())
+        change(data)
+        path.write_text(json.dumps(data, indent=2) + "\n")
+
+    def edit(self, relative, change):
+        path = self.root / relative
+        path.write_text(change(path.read_text(encoding="utf-8")), encoding="utf-8")
+
+    def test_repository_pins_point_at_mml_py_and_the_engine(self):
+        pins = build_native.verify_pins(ROOT)
+        self.assertEqual(CONFIG["planned_repository"], "plurimath/mml-py")
+        self.assertEqual(CONFIG["distribution"], "plurimath-mml")
+        self.assertEqual(CONFIG["package"], "mml")
+        self.assertEqual(pins["kind"], "pyo3-extension")
+        self.assertEqual(pins["repository"], "plurimath/mml-rs")
+        self.assertRegex(pins["revision"], r"^[0-9a-f]{40}$")
+        self.assertEqual(pins["framework"]["repository"], "lutaml/lutaml-rs")
+        self.assertRegex(pins["framework"]["revision"], r"^[0-9a-f]{40}$")
+        self.assertEqual(pins["manifest"], "native/Cargo.toml")
+        self.assertEqual(pins["lockfile"], "native/Cargo.lock")
+
+    def test_inconsistent_pins_are_refused(self):
+        pins = build_native.load_pins(ROOT)
         mutations = {
-            "missing platform": lambda p: p["platforms"].pop("win32"),
-            "unknown platform": lambda p: p["platforms"].update(
-                {"linux_x86_64": copy.deepcopy(p["platforms"]["manylinux_2_17_x86_64.manylinux2014_x86_64"])}),
-            "raw linux tag": lambda p: p["platforms"].update(
-                {"linux_x86_64": p["platforms"].pop("manylinux_2_17_x86_64.manylinux2014_x86_64")}),
-            "wrong target arch": lambda p: p["platforms"]["win32"].update({"targets": ["x86_64-pc-windows-msvc"]}),
-            "duplicate target": lambda p: p["platforms"]["musllinux_1_2_x86_64"].update(
-                {"targets": ["x86_64-unknown-linux-gnu"]}),
-            "wrong library extension": lambda p: p["platforms"]["win_amd64"].update(
-                {"library": "mml_native_v{version}.so"}),
-            "library without version": lambda p: p["platforms"]["win_amd64"].update({"library": "mml_native.dll"}),
-            "duplicate dist": lambda p: p["platforms"]["win32"].update(
-                {"dist": p["platforms"]["win_amd64"]["dist"]}),
-            "policy mismatch": lambda p: p["platforms"]["musllinux_1_2_x86_64"].update({"policy": "manylinux_2_17"}),
-            "macos single slice": lambda p: p["platforms"]["macosx_11_0_universal2"].update(
-                {"targets": ["aarch64-apple-darwin"]}),
-            "linux without container": lambda p: p["platforms"]["manylinux_2_17_x86_64.manylinux2014_x86_64"]["build"].pop("image"),
-            "manylinux host build": lambda p: p["platforms"]["manylinux_2_17_x86_64.manylinux2014_x86_64"]["build"].update(
-                {"host_build": True}),
-            "musl rustup without dynamic crt": lambda p: p["platforms"]["musllinux_1_2_x86_64"]["build"].pop("rustflags"),
-            "musl cross without dynamic crt": lambda p: p["platforms"]["musllinux_1_2_i686"]["build"].pop("rustflags"),
-            "alpine rust is not used": lambda p: p["platforms"]["musllinux_1_2_i686"]["build"].update(
-                {"rust": "alpine"}),
-            "cross image with python": lambda p: p["platforms"]["manylinux_2_17_ppc64le.manylinux2014_ppc64le"]["build"].update(
-                {"python": "cp312-cp312"}),
-            "windows with container": lambda p: p["platforms"]["win_amd64"]["build"].update(
-                {"image": "quay.io/pypa/manylinux2014_x86_64:2026.12.19-1"}),
-            "wrong smoke python arch": lambda p: p["platforms"]["win32"]["smoke"].update({"python_arch": "x64"}),
-            "missing smoke runner": lambda p: p["platforms"]["musllinux_1_2_i686"]["smoke"].pop("runner"),
-            "duplicate slice target": lambda p: p["platforms"]["macosx_11_0_universal2"].update(
-                {"targets": ["x86_64-apple-darwin", "x86_64-apple-darwin"]}),
+            "manifest revision": lambda: self.edit(
+                "native/Cargo.toml", lambda text: text.replace(
+                    f'rev = "{pins["revision"]}"', 'rev = "' + "0" * 40 + '"')),
+            "manifest repository": lambda: self.edit(
+                "native/Cargo.toml", lambda text: text.replace(
+                    "github.com/plurimath/mml-rs", "github.com/someone/mml-rs")),
+            "manifest without python-extension": lambda: self.edit(
+                "native/Cargo.toml", lambda text: text.replace('"python-extension", ', "")),
+            "manifest without abi3": lambda: self.edit(
+                "native/Cargo.toml", lambda text: text.replace(', "abi3-py310"', "")),
+            "manifest wrong pyo3 version": lambda: self.edit(
+                "native/Cargo.toml", lambda text: text.replace('pyo3 = { version = "0.29"',
+                                                               'pyo3 = { version = "0.28"')),
+            "lock digest pin": lambda: self.change_pins(
+                lambda data: data["native"].update({"cargo_lock_sha256": "0" * 64})),
+            "revision pin vs lock": lambda: (
+                self.change_pins(lambda data: data["native"].update({"revision": "0" * 40})),
+                self.edit("native/Cargo.toml", lambda text: text.replace(
+                    f'rev = "{pins["revision"]}"', 'rev = "' + "0" * 40 + '"'))),
+            "framework pin vs lock": lambda: self.change_pins(
+                lambda data: data["native"]["framework"].update({"revision": "0" * 40})),
         }
         for label, mutate in mutations.items():
             with self.subTest(label):
-                mutated = copy.deepcopy(pins)
-                mutate(mutated)
-                with self.assertRaises(RuntimeError):
-                    validate_platform_pins(mutated)
+                self.assert_refuses(mutate)
 
-    def test_platform_helpers(self):
-        self.assertEqual(platform_tag_components("manylinux_2_17_x86_64.manylinux2014_x86_64"),
-                         frozenset({"manylinux_2_17_x86_64", "manylinux2014_x86_64"}))
-        with self.assertRaises(RuntimeError):
-            platform_tag_components("manylinux_2_17_x86_64.")
-        self.assertEqual(platform_arch("manylinux_2_17_x86_64.manylinux2014_x86_64"), "x86_64")
-        self.assertEqual(platform_arch("musllinux_1_2_armv7l"), "armv7l")
-        self.assertEqual(platform_arch("win32"), "i686")
-        self.assertEqual(platform_arch("macosx_11_0_universal2"), "universal2")
-        self.assertEqual(platform_family("manylinux_2_17_s390x.manylinux2014_s390x"), "linux")
-        self.assertEqual(platform_family("macosx_11_0_universal2"), "macosx")
-        self.assertEqual(platform_family("win_arm64"), "win")
-        self.assertEqual(cargo_library("x86_64-pc-windows-msvc"), "mml_native.dll")
-        self.assertEqual(cargo_library("aarch64-apple-darwin"), "libmml_native.dylib")
-        self.assertEqual(cargo_library("armv7-unknown-linux-gnueabihf"), "libmml_native.so")
-        with self.assertRaises(RuntimeError):
-            platform_library({"library": "libmml_native.so"}, 3)
+    def test_lock_package_sources_are_checked(self):
+        pins = build_native.load_pins(ROOT)
+        lock = (self.root / "native/Cargo.lock").read_text(encoding="utf-8")
+        packages = {entry["name"]: entry for entry in build_native.lock_packages(lock)}
+        self.assertTrue(packages["mml-rs"]["source"].startswith("git+"))
+        self.assertTrue(packages["mml-rs"]["source"].endswith("#" + pins["revision"]))
+        self.assertTrue(packages["lutaml-rs"]["source"].endswith("#" + pins["framework"]["revision"]))
 
-    def test_policy_compatibility(self):
-        cases = [
-            ("manylinux_2_17_x86_64", "manylinux_2_17", "x86_64", True),
-            ("manylinux_2_5_x86_64", "manylinux_2_17", "x86_64", True),
-            ("manylinux_2_28_x86_64", "manylinux_2_17", "x86_64", False),
-            ("manylinux_2_17_aarch64", "manylinux_2_17", "x86_64", False),
-            ("manylinux_2_17_armv7l", "manylinux_2_17", "armv7l", True),
-            ("musllinux_1_2_i686", "musllinux_1_2", "i686", True),
-            ("musllinux_1_1_i686", "musllinux_1_2", "i686", True),
-            ("musllinux_1_3_i686", "musllinux_1_2", "i686", False),
-            ("manylinux_2_17_x86_64", "musllinux_1_2", "x86_64", False),
-            ("linux_x86_64", "manylinux_2_17", "x86_64", False),
-            ("", "manylinux_2_17", "x86_64", False),
-        ]
-        for measured, policy, arch, expected in cases:
-            with self.subTest(measured=measured, policy=policy):
-                self.assertEqual(wheel_tags.policy_satisfies(measured, policy, arch), expected)
+        def rewrite(name, source):
+            def mutate():
+                text = (self.root / "native/Cargo.lock").read_text(encoding="utf-8")
+                updated = text.replace(packages[name]["source"], source)
+                (self.root / "native/Cargo.lock").write_text(updated, encoding="utf-8")
+                self.change_pins(lambda data: data["native"].update({
+                    "cargo_lock_sha256": hashlib.sha256(updated.encode()).hexdigest()}))
+            return mutate
+        self.assert_refuses(rewrite("mml-rs", packages["mml-rs"]["source"].rsplit("#", 1)[0] + "#" + "1" * 40))
+        self.assert_refuses(rewrite("lutaml-rs", packages["lutaml-rs"]["source"].rsplit("#", 1)[0] + "#" + "1" * 40))
 
 
-class PlatformMatrixTests(unittest.TestCase):
-    def test_build_and_installed_matrices_mirror_the_pins(self):
-        pins = load_pins(ROOT)
-        build = ci.build_matrix()
-        installed = ci.installed_matrix()
-        self.assertEqual(len(build["include"]), 14)
-        self.assertEqual(len(installed["include"]), 14)
-        self.assertEqual({entry["platform_tag"] for entry in build["include"]}, set(SUPPORTED_PLATFORMS))
-        self.assertEqual({entry["platform_tag"] for entry in installed["include"]}, set(SUPPORTED_PLATFORMS))
-        self.assertEqual(len({entry["dist"] for entry in build["include"]}), 14)
-        build_by_tag = {entry["platform_tag"]: entry for entry in build["include"]}
-        installed_by_tag = {entry["platform_tag"]: entry for entry in installed["include"]}
-        for platform_tag in SUPPORTED_PLATFORMS:
-            record = platform_record(pins, platform_tag)
-            cell = build_by_tag[platform_tag]
-            self.assertEqual(cell["dist"], record["dist"])
-            self.assertEqual(cell["runner"], record["build"]["runner"])
-            self.assertEqual(cell["image"], record["build"].get("image") or "")
-            self.assertEqual(cell["docker_platform"], record["build"].get("platform") or "")
-            self.assertEqual(cell["python"], record["build"].get("python") or "")
-            self.assertEqual(cell["qemu"], bool(record["build"].get("qemu", False)))
-            smoke = installed_by_tag[platform_tag]
-            self.assertEqual(smoke["runner"], record["smoke"]["runner"])
-            self.assertEqual(smoke["image"], record["smoke"].get("image") or "")
-            self.assertEqual(smoke["docker_platform"], record["smoke"].get("platform") or "")
-            self.assertEqual(smoke["python"], record["smoke"].get("python") or "")
-            self.assertEqual(smoke["qemu"], bool(record["smoke"].get("qemu", False)))
-            self.assertEqual(smoke["python_arch"], record["smoke"].get("python_arch") or "")
-        ppc = build_by_tag["manylinux_2_17_ppc64le.manylinux2014_ppc64le"]
-        self.assertEqual(ppc["image"], "ghcr.io/rust-cross/manylinux2014-cross:ppc64le")
-        self.assertEqual(ppc["python"], "")
-        self.assertTrue(installed_by_tag["manylinux_2_17_ppc64le.manylinux2014_ppc64le"]["qemu"])
-        self.assertEqual(installed_by_tag["manylinux_2_17_ppc64le.manylinux2014_ppc64le"]["docker_platform"], "linux/ppc64le")
-        musl_i686 = build_by_tag["musllinux_1_2_i686"]
-        self.assertEqual(musl_i686["image"], "ghcr.io/rust-cross/musllinux_1_2-cross:i686")
-        self.assertEqual(musl_i686["python"], "")
-        self.assertFalse(musl_i686["qemu"])
-        musl_armv7 = build_by_tag["musllinux_1_2_armv7l"]
-        self.assertEqual(musl_armv7["image"], "ghcr.io/rust-cross/musllinux_1_2-cross:armv7l")
-        self.assertFalse(musl_armv7["qemu"])
-        self.assertTrue(installed_by_tag["musllinux_1_2_armv7l"]["qemu"])
-        self.assertEqual(installed_by_tag["musllinux_1_2_armv7l"]["docker_platform"], "linux/arm/v7")
-        manylinux_armv7 = build_by_tag["manylinux_2_17_armv7l.manylinux2014_armv7l"]
-        self.assertEqual(manylinux_armv7["image"], "ghcr.io/rust-cross/manylinux2014-cross:armv7")
-        self.assertEqual(manylinux_armv7["python"], "")
-        self.assertTrue(installed_by_tag["manylinux_2_17_armv7l.manylinux2014_armv7l"]["qemu"])
-        macos = build_by_tag["macosx_11_0_universal2"]
-        self.assertEqual(macos["image"], "")
-        self.assertEqual(macos["rust_targets"], "x86_64-apple-darwin aarch64-apple-darwin")
-        self.assertEqual(installed_by_tag["win32"]["python_arch"], "x86")
-        self.assertEqual(installed_by_tag["win_arm64"]["python_arch"], "arm64")
+class PackagingTests(unittest.TestCase):
+    def test_pyproject_is_the_maturin_build(self):
+        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('requires = ["maturin>=1.7,<2"]', text)
+        self.assertIn('build-backend = "maturin"', text)
+        self.assertIn('name = "plurimath-mml"', text)
+        self.assertIn('manifest-path = "native/Cargo.toml"', text)
+        self.assertIn('module-name = "mml._native"', text)
+        self.assertIn('python-source = "src"', text)
+        self.assertIn('python-packages = ["mml"]', text)
 
-    def test_matrix_output_is_github_output(self):
-        lines = ci.matrix_output()
-        self.assertEqual(set(lines), {"build", "installed"})
-        for value in lines.values():
-            self.assertNotIn("\n", value)
-            parsed = json.loads(value)
-            self.assertEqual(len(parsed["include"]), 14)
-            for entry in parsed["include"]:
-                self.assertTrue(all(isinstance(key, str) for key in entry))
-                self.assertIsInstance(entry["qemu"], bool)
-                self.assertTrue(entry["platform_tag"])
-                self.assertTrue(entry["dist"])
-                self.assertTrue(entry["runner"])
-                self.assertIsInstance(entry["image"], str)
+    def test_no_ctypes_in_the_python_package(self):
+        for path in sorted((ROOT / "src").rglob("*.py")):
+            self.assertNotIn("ctypes", path.read_text(encoding="utf-8"), path)
+
+    def test_setup_py_no_longer_defines_a_setuptools_native_build(self):
+        text = (ROOT / "setup.py").read_text(encoding="utf-8")
+        for stale in ("NativeDistribution", "NativeWheel", "package_data", "setup(", "ctypes"):
+            self.assertNotIn(stale, text)
+
+    def test_ctypes_library_pattern(self):
+        for name in ("mml/_native/libmml_native_v3.so", "mml/libmml_native_v4.so",
+                     "mml/mml_native_v3.dll", "mml/_native/libmml_native_v3.dylib"):
+            self.assertIsNotNone(wheel_tags.CTYPES_LIBRARY.search(name), name)
+        for name in ("mml/_native.abi3.so", "mml/__init__.py", "mml/licenses/manifest.json"):
+            self.assertIsNone(wheel_tags.CTYPES_LIBRARY.search(name), name)
+
+
+class ProvenanceTests(unittest.TestCase):
+    def test_committed_provenance_matches_the_pins(self):
+        pins = build_native.verify_pins(ROOT)
+        provenance = json.loads((ROOT / "src/mml/provenance.json").read_bytes())
+        self.assertEqual(provenance["format"], "mml-native-python/2")
+        self.assertEqual(provenance["distribution"], "plurimath-mml")
+        self.assertEqual(provenance["extension"], "mml._native")
+        self.assertEqual(provenance["engine_source"]["repository"], "https://github.com/plurimath/mml-rs")
+        self.assertEqual(provenance["engine_source"]["revision"], pins["revision"])
+        self.assertEqual(provenance["framework"]["repository"], "https://github.com/lutaml/lutaml-rs")
+        self.assertEqual(provenance["framework"]["revision"], pins["framework"]["revision"])
+        self.assertEqual(provenance["cargo_lock_sha256"], pins["cargo_lock_sha256"])
+        self.assertEqual(provenance["runtime_notices"], "runtime-licenses/manifest.json")
+        self.assertEqual(provenance["model_manifest"]["versions"]["3"]["models"], 194)
+        self.assertEqual(provenance["model_manifest"]["versions"]["4"]["models"], 195)
+
+    def test_committed_runtime_notices_are_hashed_and_complete(self):
+        notices = ROOT / "src/mml/runtime-licenses"
+        manifest = json.loads((notices / "manifest.json").read_bytes())
+        packages = {package["name"]: package for package in manifest["packages"]}
+        for required in ("mml-rs", "lutaml-rs", "pyo3", "mml-native-python"):
+            self.assertIn(required, packages)
+        listed = set()
+        for package in manifest["packages"]:
+            for name, expected in package["files"].items():
+                target = notices / name
+                self.assertTrue(target.is_file(), target)
+                self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), expected)
+                listed.add(name)
+        on_disk = {path.relative_to(notices).as_posix() for path in notices.rglob("*") if path.is_file()}
+        self.assertEqual(on_disk, listed | {"manifest.json"})
+
+    def test_committed_model_notices_are_hashed(self):
+        notices = ROOT / "src/mml/licenses"
+        manifest = json.loads((notices / "manifest.json").read_bytes())
+        self.assertTrue(manifest)
+        for entry in manifest:
+            for name, expected in entry["notices"].items():
+                target = notices / name
+                self.assertTrue(target.is_file(), target)
+                self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), expected)
 
 
 if __name__ == "__main__":

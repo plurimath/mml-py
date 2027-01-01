@@ -1,11 +1,12 @@
 name: Publish to PyPI
 
 # Trusted publishing (OIDC): needs the owner-side pending-publisher
-# registration on pypi.org for project `mml`, workflow `publish.yml`,
+# registration on pypi.org for project `plurimath-mml`, workflow `publish.yml`,
 # environment `pypi`. No API token. Manual dispatch only.
 #
-# Wheels only: each platform wheel vendors the native library built from
-# the pinned core by wheels.yml; an sdist could not load it.
+# Wheels only: each platform wheel carries the PyO3 extension compiled from
+# the pinned mml-rs engine by wheels.yml; an sdist could not load it. The
+# distribution is `plurimath-mml`; the import module is `mml`.
 #
 # The audit job installs the PUBLISHED release from PyPI on every
 # platform and checks it is this commit's version.
@@ -51,7 +52,7 @@ jobs:
         # The CDN can lag the upload; retry instead of failing on a 404.
         run: |
           for attempt in $(seq 1 12); do
-            python3 -m pip install --upgrade --no-cache-dir mml && break
+            python3 -m pip install --upgrade --no-cache-dir plurimath-mml && break
             echo "attempt $attempt: not visible yet; retrying"
             sleep 15
           done
@@ -62,17 +63,10 @@ jobs:
           import importlib.metadata as m
           import pathlib
           import re
-          files = [pathlib.Path(p) for p in ("pyproject.toml", "setup.py")]
-          want = next(
-              found.group(1)
-              for found in (
-                  re.search(r'\bversion\s*=\s*"([^"]+)"', p.read_text())
-                  for p in files if p.exists()
-              )
-              if found
-          )
-          got = m.version("mml")
+          want = re.search(r'\bversion\s*=\s*"([^"]+)"',
+                           pathlib.Path("pyproject.toml").read_text()).group(1)
+          got = m.version("plurimath-mml")
           assert got == want, f"PyPI served {got}, this commit is {want}"
           import mml
-          print("audited mml", got)
+          print("audited plurimath-mml", got)
           PY

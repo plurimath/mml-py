@@ -1,0 +1,23 @@
+[package]
+publish = false
+name = "mml-native-python"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-2-Clause"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The engine with its PyO3 extension tier, pinned to the revision the wheel
+# ships; bumped with the engine's release train together with
+# ci/native-source.json and native/Cargo.lock.
+mml-rs = { git = "https://github.com/plurimath/mml-rs", rev = "ad51d235902fa07e14cdbed915569afd0935e93e", features = ["python-extension", "v3", "v4"] }
+# The module macro and types this crate names; abi3 keeps one wheel per
+# platform serving every Python >= 3.10 (pyproject's floor).
+pyo3 = { version = "0.29", features = ["extension-module", "abi3-py310"] }
+
+[profile.release]
+codegen-units = 1
+lto = true

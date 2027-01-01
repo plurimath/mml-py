@@ -1,0 +1,51 @@
+{
+  "format": "mml-native-python/2",
+  "distribution": "plurimath-mml",
+  "extension": "mml._native",
+  "snapshot_profile": "mml-typed-model-snapshot-v1",
+  "scalar_encoding": "portable-exact-json-v1",
+  "presence": "absent omitted; null and present empty values retained",
+  "ordered_content": "lml-ordered-content-v1",
+  "engine_source": {
+    "repository": "https://github.com/plurimath/mml-rs",
+    "revision": "ad51d235902fa07e14cdbed915569afd0935e93e"
+  },
+  "framework": {
+    "repository": "https://github.com/lutaml/lutaml-rs",
+    "revision": "e307e81449dc52579e129c2c03aab4585591f5b1"
+  },
+  "cargo_lock_sha256": "33ecaf10ea23622a7170f0b86c56c55676211eafc0999a08ec0109b3e25f91db",
+  "dependencies_sha256": "63974d849c2512e1ead28b56dc9f1a62358cdd324bf61bdc4ee1ebc5add96efe",
+  "runtime_notices": "runtime-licenses/manifest.json",
+  "model_manifest": {
+    "format": "mml-portable-models/1",
+    "source_repository": "https://github.com/plurimath/mml",
+    "source_revision": "a88197810737e7eb809bbb5f887703a25beac3db",
+    "source_version": "2.4.24",
+    "framework_repository": "https://github.com/lutaml/lutaml",
+    "framework_revision": "fd2989fd8478b1ecb2508d98fa2d66792c09c72b",
+    "framework_status": "open candidate; not a released dependency",
+    "versions": {
+      "3": {
+        "path": "mathml-v3.bundle.json",
+        "sha256": "1c64e358c1fab0138814465a27bd34e15528d94f4f0a516d45f363d89db9cc0c",
+        "bundle_checksum": "sha256:5df6c61d0d898d68041c7775d3c1f87908c4434ec2671f3357bbd831267b0d31",
+        "models": 194,
+        "root": "Mml::V3::Math@mml_v3",
+        "capabilities": [
+          "xml"
+        ]
+      },
+      "4": {
+        "path": "mathml-v4.bundle.json",
+        "sha256": "4a8c8bf2f82a346849d79ba6916b1f024b89b8f8868e029c1d26f943cbf7d6ae",
+        "bundle_checksum": "sha256:f67b3c785d5bd1beb7e15ee6eace3e165c30c35bff8f445cf531bbf544abb872",
+        "models": 195,
+        "root": "Mml::V4::Math@mml_v4",
+        "capabilities": [
+          "xml"
+        ]
+      }
+    }
+  }
+}
