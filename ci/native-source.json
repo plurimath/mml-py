@@ -7,7 +7,7 @@
     "kind": "mml-dual",
     "repository": "plurimath/mml-rs",
     "local": "workspace/xml-native/mml-rs",
-    "revision": "6267297d26a51f0638717edb45f0234aa365cedd",
+    "revision": "f4a4673111f2afb4728c238f7e5884d5c51d95b0",
     "public": true,
     "framework": {
       "repository": "lutaml/lutaml-rs",
