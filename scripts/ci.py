@@ -43,15 +43,17 @@ def run(command, label, cwd=ROOT, env=None, timeout=3600):
     EVIDENCE.mkdir(exist_ok=True)
     start = time.monotonic()
     result = subprocess.run([str(c) for c in command], cwd=cwd, env=env, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
-    (EVIDENCE / f"{label}.log").write_text(result.stdout, encoding="utf-8")
+                            encoding="utf-8", errors="replace", stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, timeout=timeout)
+    output = result.stdout or ""
+    (EVIDENCE / f"{label}.log").write_text(output, encoding="utf-8")
     (EVIDENCE / f"{label}.json").write_text(json.dumps({
         "command": [str(c) for c in command], "exit_code": result.returncode,
         "seconds": round(time.monotonic() - start, 3)}, indent=2) + "\n", encoding="utf-8")
     if result.returncode:
-        print(result.stdout[-6000:])
+        print(output[-6000:])
         raise SystemExit(f"{label} exited {result.returncode}; full output in .ci-evidence")
-    return result.stdout
+    return output
 
 
 def build_python():

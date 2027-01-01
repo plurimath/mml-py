@@ -53,7 +53,7 @@ def capture_runtime_notices(metadata, destination, source_roots=()):
                                   p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")))
         if (package.get("source") or "").startswith("git+"):
             root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"],
-                                                cwd=source, text=True).strip())
+                                                cwd=source, text=True, encoding="utf-8").strip())
             candidates.update(p for p in root.iterdir() if p.is_file() and
                               p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")))
         if package.get("license_file"):

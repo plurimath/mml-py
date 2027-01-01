@@ -64,7 +64,8 @@ def tools_python():
 
 def output(command):
     command = [str(part) for part in command]
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = subprocess.run(command, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
     if result.returncode != 0:
         sys.stderr.write(result.stdout + result.stderr)
         raise SystemExit(f"exit {result.returncode}: {' '.join(command)}")
