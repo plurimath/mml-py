@@ -79,7 +79,7 @@ def capture_runtime_notices(metadata, destination, source_roots=()):
     (notices / "manifest.json").write_text(json.dumps({
         "inventory_scope": "resolved Cargo metadata source set, including build dependencies",
         "packages": records,
-    }, indent=2) + "\n", encoding="utf-8")
+    }, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def load_pins(root=None):
@@ -222,7 +222,8 @@ def generate(metadata, pins, engine_root, package_root=PACKAGE):
     staging = Path(tempfile.mkdtemp(prefix="mml-provenance-"))
     capture_runtime_notices(metadata, staging, (Path(package_root).resolve(), Path(engine_root).resolve()))
     provenance = build_provenance(metadata, pins, engine_root)
-    (staging / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
+    (staging / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n",
+                                              encoding="utf-8", newline="\n")
     return staging
 
 
