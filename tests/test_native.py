@@ -130,6 +130,26 @@ class NativeMathMLTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 model.snapshot()
 
+    def test_mathml4_mrow_mathvariant(self):
+        xml = ('<math xmlns="http://www.w3.org/1998/Math/MathML">'
+               '<mrow mathvariant="script"><mi>R</mi><mi>N</mi></mrow></math>')
+        with parse(xml, version=4) as model:
+            rows = model.snapshot()["mrow_value"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["mathvariant"], "script")
+            self.assertEqual(xml_tree(model.to_xml()), xml_tree(xml))
+
+    def test_mi_display_spacing(self):
+        for version in (3, 4):
+            with self.subTest(version=version):
+                xml = ('<mi xmlns="http://www.w3.org/1998/Math/MathML" '
+                       'lspace="0.1em" rspace="0.2em">x</mi>')
+                with parse(xml, version=version, model="Mi") as model:
+                    snapshot = model.snapshot()
+                    self.assertEqual(snapshot["lspace"], "0.1em")
+                    self.assertEqual(snapshot["rspace"], "0.2em")
+                    self.assertEqual(xml_tree(model.to_xml()), xml_tree(xml))
+
     def test_frozen_ruby_source_xml204(self):
         from hashlib import sha256
         folder = Path(__file__).with_name("fixtures")
