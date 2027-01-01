@@ -1,3 +1,28 @@
 [build-system]
-requires = ["setuptools", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "plurimath-mml"
+version = "0.1.0"
+description = "Native generated MathML models and XML codecs, bound to the mml-rs engine through PyO3"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE.md"}
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Text Processing :: Markup :: XML",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.maturin]
+manifest-path = "native/Cargo.toml"
+module-name = "mml._native"
+python-source = "src"
+python-packages = ["mml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

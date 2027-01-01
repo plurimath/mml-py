@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 from xml.dom import Node, minidom
 
-from mml import NativeError, parse, runtime_info
+from mml import NativeError, NativeModel, parse, runtime_info
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -149,6 +149,21 @@ class NativeMathMLTest(unittest.TestCase):
                     self.assertEqual(snapshot["lspace"], "0.1em")
                     self.assertEqual(snapshot["rspace"], "0.2em")
                     self.assertEqual(xml_tree(model.to_xml()), xml_tree(xml))
+
+    def test_model_attributes_and_context_manager(self):
+        self.assertTrue(issubclass(NativeError, ValueError))
+        with parse('<mi xmlns="http://www.w3.org/1998/Math/MathML">x</mi>',
+                   version=4, model="Mi") as model:
+            self.assertIsInstance(model, NativeModel)
+            self.assertEqual(model.version, 4)
+            self.assertEqual(model.model, "Mi")
+        with parse('<math xmlns="http://www.w3.org/1998/Math/MathML"><mi>x</mi></math>') as model:
+            self.assertIsInstance(model, NativeModel)
+            self.assertEqual(model.version, 3)
+            self.assertEqual(model.model, "Math")
+        with self.assertRaises(ValueError):
+            with model:
+                pass
 
     def test_frozen_ruby_source_xml204(self):
         from hashlib import sha256

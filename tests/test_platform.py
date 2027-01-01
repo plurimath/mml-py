@@ -1,132 +1,124 @@
-"""The installed wheel's bundled native libraries, provenance and platform tags agree."""
+"""The installed wheel is the PyO3 extension: distribution metadata, abi3 tags,
+bundled provenance and notices, and no ctypes runtime."""
 
 import hashlib
-from importlib.metadata import distribution
+import importlib.machinery
 import json
+from importlib.metadata import distribution, metadata
 from pathlib import Path
 import platform
 import re
+import subprocess
 import sys
 import sysconfig
 import unittest
 
 import mml
 
-# The 14 release platform tags pinned in ci/native-source.json. The installed
-# test runs from the wheel's own test folder, so the fleet list is restated
-# here rather than read from the repository pin file.
-FLEET_PLATFORMS = {
-    "manylinux_2_17_x86_64.manylinux2014_x86_64",
-    "manylinux_2_17_i686.manylinux2014_i686",
-    "manylinux_2_17_aarch64.manylinux2014_aarch64",
-    "manylinux_2_17_armv7l.manylinux2014_armv7l",
-    "manylinux_2_17_ppc64le.manylinux2014_ppc64le",
-    "manylinux_2_17_s390x.manylinux2014_s390x",
-    "musllinux_1_2_x86_64",
-    "musllinux_1_2_i686",
-    "musllinux_1_2_aarch64",
-    "musllinux_1_2_armv7l",
-    "macosx_11_0_universal2",
-    "win_amd64",
-    "win32",
-    "win_arm64",
-}
-
-
-def host_platform():
-    return sysconfig.get_platform().replace("-", "_").replace(".", "_")
+DISTRIBUTION = "plurimath-mml"
+POLICY = re.compile(r"(?:manylinux_\d+_\d+|manylinux2014|musllinux_\d+_\d+)_(\w+)")
+CTYPES_LIBRARY = re.compile(r"(^|/)(lib)?mml_native_v\d+\.(so|dll|dylib)$")
 
 
 def host_family():
     return {"linux": "linux", "darwin": "macosx", "win32": "win"}[sys.platform]
 
 
-def platform_family(tag):
-    if tag.startswith(("manylinux", "musllinux", "linux_")):
-        return "linux"
-    if tag.startswith("macosx_"):
-        return "macosx"
-    if tag.startswith("win"):
-        return "win"
-    return tag.split("_", 1)[0]
-
-
 def host_uses_musl():
     return bool(list(Path("/lib").glob("libc.musl-*.so.1"))) or bool(list(Path("/lib").glob("ld-musl-*.so*")))
 
 
-class InstalledPlatform(unittest.TestCase):
-    def test_bundled_native_matches_installed_wheel_platform(self):
-        self.assertEqual(mml.runtime_info(3)["version"], 3)
-        native = Path(mml.__file__).parent / "_native"
-        provenance = json.loads((native / "provenance.json").read_bytes())
-        for version in ("3", "4"):
-            entry = provenance["libraries"][version]
-            target = native / entry["file"]
-            self.assertTrue(target.is_file(), target)
-            self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), entry["sha256"])
+def host_platform():
+    return sysconfig.get_platform().replace("-", "_").replace(".", "_")
+
+
+def package_dir():
+    return Path(mml.__file__).resolve().parent
+
+
+class InstalledWheel(unittest.TestCase):
+    def test_distribution_metadata_and_import(self):
+        dist = distribution(DISTRIBUTION)
+        self.assertEqual(dist.metadata["Name"], DISTRIBUTION)
+        self.assertEqual(metadata(DISTRIBUTION)["Name"], DISTRIBUTION)
+        self.assertTrue(dist.version)
+        self.assertEqual(mml.__name__, "mml")
+
+    def test_extension_module_is_compiled_and_used(self):
+        from mml import _native
+        self.assertEqual(_native.__name__, "mml._native")
+        self.assertIsInstance(_native.__spec__.loader, importlib.machinery.ExtensionFileLoader)
+        path = Path(_native.__file__)
+        self.assertTrue(path.is_file(), path)
+        self.assertEqual(path.parent.resolve(), package_dir())
+
+    def test_wheel_is_abi3_for_the_host_platform(self):
         tags = [line.split(":", 1)[1].strip()
-                for line in distribution("mml").read_text("WHEEL").splitlines()
+                for line in distribution(DISTRIBUTION).read_text("WHEEL").splitlines()
                 if line.startswith("Tag:")]
+        self.assertTrue(tags)
         platforms = set()
         for tag in tags:
-            parts = tag.rsplit("-", 2)
-            self.assertEqual((len(parts), parts[0], parts[1]), (3, "py3", "none"), tag)
+            parts = tag.split("-")
+            self.assertEqual(len(parts), 3, tag)
+            self.assertEqual((parts[0], parts[1]), ("cp310", "abi3"), tag)
             platforms.update(parts[2].split("."))
+        self.assertNotIn("any", platforms)
         self.assertFalse([value for value in platforms if value.startswith("linux_")], tags)
-        expected = provenance["platform_tag"]
-        if expected in FLEET_PLATFORMS:
-            self.assertEqual(set(expected.split(".")), platforms)
-            self.assert_release_platform(expected, tags)
-        else:
-            # Host CI build: the wheel was not pinned to a release platform.
-            self.assertEqual(platform_family(expected), host_family())
-            host = host_platform()
-            if host.startswith("linux_"):
-                arch = re.escape(host[len("linux_"):])
-                policy = re.compile(r"(?:manylinux_\d+_\d+|musllinux_\d+_\d+)_" + arch)
-                self.assertTrue(platforms and all(policy.fullmatch(value) for value in platforms), tags)
-                self.assertEqual(all(value.startswith("musllinux_") for value in platforms), host_uses_musl(), tags)
-            elif host.startswith("macosx_"):
-                # setup.py derives the macOS deployment target from the bundled
-                # Mach-O libraries, so the platform string need not equal the
-                # interpreter's sysconfig platform; the arch must still match.
-                self.assertTrue(platforms and all(value.startswith("macosx_") for value in platforms), tags)
-                machine = platform.machine()
-                for value in platforms:
-                    self.assertTrue(value.endswith(("_" + machine, "_universal2")), tags)
+        family = host_family()
+        for value in platforms:
+            if family == "linux":
+                match = POLICY.fullmatch(value)
+                self.assertIsNotNone(match, tags)
+                self.assertEqual(match.group(1), host_platform().split("_", 1)[1], tags)
+                self.assertEqual(value.startswith("musllinux_"), host_uses_musl(), tags)
+            elif family == "macosx":
+                self.assertTrue(value.startswith("macosx_"), tags)
+                self.assertTrue(value.endswith(("_" + platform.machine(), "_universal2")), tags)
             else:
-                self.assertEqual(platforms, {host})
-        self.assert_runtime_notices(native, provenance)
+                self.assertEqual(platforms, {host_platform()}, tags)
 
-    def assert_release_platform(self, expected, tags):
-        family = platform_family(expected)
-        self.assertEqual(family, host_family())
-        if family == "linux":
-            if expected.startswith("musllinux_1_2_"):
-                arch = expected[len("musllinux_1_2_"):]
-            else:
-                components = expected.split(".")
-                self.assertEqual(len(components), 2, expected)
-                self.assertTrue(components[1].startswith("manylinux2014_"), expected)
-                arch = components[1][len("manylinux2014_"):]
-                self.assertTrue(components[0].endswith("_" + arch), expected)
-            self.assertEqual(arch, host_platform().split("_", 1)[1])
-            self.assertEqual(expected.startswith("musllinux_"), host_uses_musl(), tags)
-        elif family == "macosx":
-            self.assertEqual(expected, "macosx_11_0_universal2")
-            self.assertIn(platform.machine(), ("arm64", "x86_64"))
-        else:
-            self.assertEqual(host_platform(), expected)
+    def test_wheel_ships_no_ctypes_libraries_and_no_ctypes_code(self):
+        native = package_dir()
+        for path in sorted(native.rglob("*")):
+            if path.is_file() and CTYPES_LIBRARY.search(path.relative_to(native).as_posix()):
+                self.fail(f"ctypes native library in wheel: {path}")
+        for path in sorted(native.rglob("*.py")):
+            self.assertNotIn("ctypes", path.read_text(encoding="utf-8"), path)
+        check = (
+            "import sys\n"
+            "before = set(sys.modules)\n"
+            "import mml\n"
+            "added = set(sys.modules) - before\n"
+            "loaded = sorted(m for m in added if m == 'ctypes' or m.startswith('ctypes.'))\n"
+            "assert not loaded, loaded\n")
+        subprocess.run([sys.executable, "-c", check], check=True, capture_output=True, text=True)
 
-    def assert_runtime_notices(self, native, provenance):
-        manifest_path = native / provenance["runtime_notices"]
-        self.assertTrue(manifest_path.is_file(), manifest_path)
-        manifest = json.loads(manifest_path.read_bytes())
-        self.assertTrue(manifest["packages"])
-        for package in manifest["packages"]:
+    def test_provenance_and_notices(self):
+        native = package_dir()
+        provenance = json.loads((native / "provenance.json").read_bytes())
+        self.assertEqual(provenance["format"], "mml-native-python/2")
+        self.assertEqual(provenance["distribution"], DISTRIBUTION)
+        self.assertEqual(provenance["extension"], "mml._native")
+        for version in (3, 4):
+            self.assertEqual(mml.runtime_info(version)["model_manifest"],
+                             provenance["model_manifest"])
+            self.assertIn(str(version), provenance["model_manifest"]["versions"])
+        runtime = json.loads((native / "runtime-licenses" / "manifest.json").read_bytes())
+        self.assertTrue(runtime["packages"])
+        names = {package["name"] for package in runtime["packages"]}
+        for required in ("mml-rs", "lutaml-rs", "pyo3"):
+            self.assertIn(required, names)
+        for package in runtime["packages"]:
             for name, expected in package["files"].items():
                 target = native / "runtime-licenses" / name
+                self.assertTrue(target.is_file(), target)
+                self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), expected)
+        model_notices = json.loads((native / "licenses" / "manifest.json").read_bytes())
+        self.assertTrue(model_notices)
+        for entry in model_notices:
+            for name, expected in entry["notices"].items():
+                target = native / "licenses" / name
                 self.assertTrue(target.is_file(), target)
                 self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), expected)
 
