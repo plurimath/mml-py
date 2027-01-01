@@ -7,16 +7,15 @@
     "kind": "mml-dual",
     "repository": "plurimath/mml-rs",
     "local": "workspace/xml-native/mml-rs",
-    "revision": "890b13ae4d486d67d5d56a8502bbb4502540aed0",
+    "revision": "f4a4673111f2afb4728c238f7e5884d5c51d95b0",
     "public": true,
     "framework": {
-      "repository": "suleman-uzair/lutaml-rs",
-      "revision": "02340c77d8034826f285927520eda83cb89d4955",
-      "public": true,
-      "note": "TEMPORARY fork pin (lutaml/lutaml-rs#10 head): pin to lutaml merge commit once lutaml-rs#10 / lutaml-ts#3 land."
+      "repository": "lutaml/lutaml-rs",
+      "revision": "e307e81449dc52579e129c2c03aab4585591f5b1",
+      "public": true
     },
     "lockfile": "native/Cargo.lock",
-    "cargo_lock_sha256": "24c044913775ef0ea9a79ec79a392d61ae051ed63055cf66c9bea2decd8f39bd",
+    "cargo_lock_sha256": "2df59ebeca045b8a68020220e9dbeb4254978569523517fd92e2c2936a0e5987",
     "platforms": {
       "manylinux_2_17_x86_64.manylinux2014_x86_64": {
         "dist": "manylinux-x86_64",
